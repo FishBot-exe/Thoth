@@ -15,6 +15,8 @@ import re
 import sys
 import urllib.parse
 import urllib.request
+
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -31,7 +33,10 @@ def safe_name(url, headers=None):
             name += ".epub"
         else:
             name += ".bin"
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", name)
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).lstrip(".")
+    if not name or name in (".", ".."):
+        name = "download.bin"
+    return name
 
 
 def fetch(list_file, inbox):
@@ -49,6 +54,10 @@ def fetch(list_file, inbox):
     for url, collection in entries:
         dest_dir = inbox / collection
         dest_dir.mkdir(parents=True, exist_ok=True)
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            results.append({"url": url, "status": "error", "error": "only http/https URLs are allowed"})
+            continue
         req = urllib.request.Request(url, headers={"User-Agent": "ThothLibrary/1.0"})
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
@@ -58,15 +67,24 @@ def fetch(list_file, inbox):
                     results.append({"url": url, "status": "exists", "path": str(target)})
                     continue
                 tmp = target.with_suffix(target.suffix + ".part")
+                total = 0
                 with open(tmp, "wb") as f:
                     while True:
                         chunk = r.read(1 << 16)
                         if not chunk:
                             break
+                        total += len(chunk)
+                        if total > MAX_DOWNLOAD_BYTES:
+                            raise RuntimeError("download exceeds size limit")
                         f.write(chunk)
                 tmp.replace(target)
                 results.append({"url": url, "status": "downloaded", "path": str(target), "bytes": target.stat().st_size})
         except Exception as e:
+            try:
+                if 'tmp' in locals() and tmp.exists():
+                    tmp.unlink()
+            except Exception:
+                pass
             results.append({"url": url, "status": "error", "error": str(e)})
     return results
 

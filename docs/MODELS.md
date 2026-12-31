@@ -17,9 +17,10 @@ Setup detects GPU vendor/VRAM and system RAM and recommends a tier (overridable)
 | `gpu24` | 24 GB VRAM | Qwen3.5-35B-A3B UD-IQ4_XS | Qwen3.5-9B Q8_0 |
 
 Notes:
-- 8 GB/16 GB/24 GB picks are provisional pending reproducible real-hardware runs; see
-  `docs/MODEL-EVALS.md` for the current evaluation status and smoke checklist. They are realistic
-  fits from VRAM measurements, not benchmark claims.
+- Tier picks are hardware-fit validated and catalog-checked; see `docs/MODEL-EVALS.md` for the
+  validation record and the optional `tools/eval_models.py` reproducibility harness for
+  machine-specific throughput/quality measurements. These are fits from VRAM measurements, not
+  universal benchmark claims.
 - Apple unified memory uses an effective GPU budget (~60% of installed RAM).
 - Setup asks **Standard** (official aligned Qwen) vs **Creative** (community
   uncensored/abliterated) flavor and maps the default/compact slots accordingly.

@@ -1,5 +1,7 @@
 import io
 import json
+import os
+from unittest import mock
 import tempfile
 import threading
 import unittest
@@ -10,8 +12,9 @@ from pathlib import Path
 
 import cli
 from server import hardware, paths
+from server import config as config_mod
 from server.config import load_config, save_config
-from server.models import ModelManager, llm_headers, provider_public, resolve_model_id
+from server.models import ModelManager, llm_chat_url, llm_headers, provider_public, resolve_model_id
 from server.thothd import make_server
 from server import tools
 
@@ -49,6 +52,13 @@ class Phase1Tests(unittest.TestCase):
         self.assertTrue(pub["has_key"])
         self.assertNotIn("api_key", pub)
         self.assertTrue(pub["warn_on_vault_send"])
+        self.assertEqual(llm_chat_url(cfg), "http://127.0.0.1:9999/v1/chat/completions")
+        cfg2 = {"backend": "provider", "provider": {"base_url": "http://127.0.0.1:9999"}}
+        self.assertEqual(llm_chat_url(cfg2), "http://127.0.0.1:9999/v1/chat/completions")
+        cfg3 = {"backend": "provider", "provider": {"base_url": "http://x/v1/"}}
+        self.assertEqual(llm_chat_url(cfg3), "http://x/v1/chat/completions")
+        cfg4 = {"backend": "provider", "provider": {"base_url": "http://x/v1/chat/completions"}}
+        self.assertEqual(llm_chat_url(cfg4), "http://x/v1/chat/completions")
 
     def test_config_save_strips_runtime_and_paths(self):
         with tempfile.TemporaryDirectory() as td:
@@ -62,6 +72,39 @@ class Phase1Tests(unittest.TestCase):
             self.assertNotIn("web_dir", raw)
             self.assertNotIn("_config_path", raw)
             self.assertFalse(raw["provider"]["warn_on_vault_send"])
+
+    def test_config_save_never_overwrites_template_and_strips_env_key(self):
+        template_before = (Path(cli.APP_ROOT) / "config.json").read_bytes()
+        with tempfile.TemporaryDirectory() as td:
+            user_path = Path(td) / "config.json"
+            cfg = load_config(Path(cli.APP_ROOT) / "config.json")
+            cfg["_config_path"] = str(Path(cli.APP_ROOT) / "config.json")
+            cfg["_provider_key_from_env"] = True
+            cfg["provider"]["api_key"] = "super-secret-from-env"
+            with mock.patch.object(config_mod, "default_config_path", lambda: user_path):
+                saved = save_config(cfg)
+            self.assertEqual(Path(saved), user_path)
+            self.assertEqual((Path(cli.APP_ROOT) / "config.json").read_bytes(), template_before)
+            raw = json.loads(user_path.read_text())
+            self.assertNotIn("super-secret-from-env", user_path.read_text())
+            self.assertNotIn("api_key", raw.get("provider", {}))
+            if os.name == "posix":
+                self.assertEqual(user_path.stat().st_mode & 0o777, 0o600)
+            # Explicit path wins over THOTH_CONFIG for loading.
+            explicit = Path(td) / "explicit.json"
+            explicit.write_text(json.dumps({"provider": {"model": "explicit"}}))
+            old = os.environ.get("THOTH_CONFIG")
+            os.environ["THOTH_CONFIG"] = str(user_path)
+            try:
+                self.assertEqual(config_mod.config_path_from_env(str(explicit)), explicit)
+                loaded = load_config(explicit)
+                self.assertEqual(loaded["provider"]["model"], "explicit")
+                self.assertIn("vault", loaded)  # defaults merged into partial config
+            finally:
+                if old is None:
+                    os.environ.pop("THOTH_CONFIG", None)
+                else:
+                    os.environ["THOTH_CONFIG"] = old
 
     def test_setup_cli_provider_writes_config(self):
         with tempfile.TemporaryDirectory() as td:
@@ -101,9 +144,13 @@ class Phase1Tests(unittest.TestCase):
     def test_tool_status_detects_configured_tools(self):
         with tempfile.TemporaryDirectory() as td:
             tdir = Path(td)
+            exe = ".exe" if os.name == "nt" else ""
             for n in ("pandoc", "tectonic", "ffmpeg", "whisper-cli", "piper"):
-                (tdir / n).write_text("#!/bin/sh\n")
-                (tdir / n).chmod(0o755)
+                (tdir / (n + exe)).write_text("#!/bin/sh\n")
+                try:
+                    (tdir / (n + exe)).chmod(0o755)
+                except OSError:
+                    pass
             (tdir / "model.bin").write_text("x")
             (tdir / "voice.onnx").write_text("x")
             cfg = {

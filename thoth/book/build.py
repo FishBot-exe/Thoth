@@ -441,15 +441,8 @@ def preprocess_callouts(text, template="rulebook"):
     return "\n".join(out)
 
 
-def prepare_general_markdown(body, src_dir, vault_root, tmp_dir):
-    r"""Make arbitrary GFM safe for the general LaTeX wrapper.
-
-    - ::: fenced blocks become blockquotes.
-    - local vault images are copied into the temp build dir; missing/remote
-      images become readable italic notes instead of fatal \includegraphics errors.
-    """
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
-    text = preprocess_callouts(text, "general")
+def prepare_images(text, src_dir, vault_root, tmp_dir):
+    r"""Copy vault-local images into the build dir; degrade missing/remote images to notes."""
     counter = [0]
 
     def repl(m):
@@ -479,6 +472,18 @@ def prepare_general_markdown(body, src_dir, vault_root, tmp_dir):
         return f"*[Image: {alt or 'image unavailable'}]*"
 
     return re.sub(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", repl, text)
+
+
+def prepare_general_markdown(body, src_dir, vault_root, tmp_dir):
+    r"""Make arbitrary GFM safe for the general LaTeX wrapper.
+
+    - ::: fenced blocks become blockquotes.
+    - local vault images are copied into the temp build dir; missing/remote
+      images become readable italic notes instead of fatal \includegraphics errors.
+    """
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    text = preprocess_callouts(text, "general")
+    return prepare_images(text, src_dir, vault_root, tmp_dir)
 
 
 def convert_markdown(body, template="rulebook", pandoc_bin=None):
@@ -666,6 +671,7 @@ def build(vault_root, assets_dir, out_dir, source, slug=None, template="rulebook
             texture = assets_dir / "texture-c2.png"
             if texture.is_file():
                 shutil.copyfile(texture, tmp / "texture-c2.png")
+            body_md = prepare_images(body_md, src.parent, vault_root, tmp)
         else:
             body_md = prepare_general_markdown(body_md, src.parent, vault_root, tmp)
         wrapper = compose_wrapper(fm, title_fallback=src.stem, template=template)
@@ -689,7 +695,16 @@ def build(vault_root, assets_dir, out_dir, source, slug=None, template="rulebook
             tail = "\n".join(log.splitlines()[-25:])
             raise BuildError("LaTeX build failed:\n" + tail)
         target = out_dir / f"{slug}.pdf"
-        shutil.copyfile(pdf, target)
+        if target.is_symlink():
+            raise BuildError("refusing to overwrite a symlinked PDF output")
+        try:
+            if target.resolve().parent != out_dir:
+                raise BuildError("output path escapes output directory")
+        except OSError:
+            pass
+        tmp_target = target.with_name(target.name + ".tmp")
+        shutil.copyfile(pdf, tmp_target)
+        os.replace(tmp_target, target)
         pages = pdf_pages(target)
 
     rel_out = str(target)

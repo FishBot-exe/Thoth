@@ -38,6 +38,8 @@ GENERIC_PATTERNS = [
     (r"/Users/[A-Za-z0-9_.-]+/", "absolute macOS home path"),
     (r"/sdcard/", "Android shared-storage path"),
     (r"/data/data/com\.termux", "Termux data path"),
+    (r"(?<![A-Za-z])[A-Za-z]:\\[A-Za-z0-9_. -]", "absolute Windows drive path"),
+    (r"\\\\[A-Za-z0-9_.-]+\\(?!\\)[A-Za-z0-9_.$-]+", "absolute UNC network path"),
     (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private key"),
     (r"(?i)(?:api[_-]?key|secret|password)\s*[:=]\s*['\"]?[A-Za-z0-9_\-]{24,}", "possible secret"),
 ]

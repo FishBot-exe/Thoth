@@ -27,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from .config import load_config, save_config
     from .models import (ModelError, ModelManager, is_provider, llm_base_url,
-                     llm_headers, provider_public, resolve_model_id)
+                     llm_chat_url, llm_headers, provider_public, resolve_model_id)
     from .profiles import ProfileError, ProfileStore
     from .book import BookBuilder, BookError
     from .proposals import ProposalError, ProposalStore
@@ -45,7 +45,7 @@ try:
 except ImportError:
     from config import load_config, save_config
     from models import (ModelError, ModelManager, is_provider, llm_base_url,
-                    llm_headers, provider_public, resolve_model_id)
+                    llm_chat_url, llm_headers, provider_public, resolve_model_id)
     from profiles import ProfileError, ProfileStore
     from book import BookBuilder, BookError
     from proposals import ProposalError, ProposalStore
@@ -80,7 +80,7 @@ MIME = {
 }
 CSP = ("default-src 'self'; connect-src 'self'; img-src 'self' data:; "
        "style-src 'self' 'unsafe-inline'; script-src 'self'; manifest-src 'self'; "
-       "base-uri 'none'; form-action 'self'")
+       "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
 TOOL_GUIDANCE = (
     "Use vault tools when a question depends on the user's vault or reference material. "
@@ -484,7 +484,10 @@ class ToolRunner:
         elif suffix == ".docx":
             try:
                 with zipfile.ZipFile(target) as zf:
-                    xml = zf.read("word/document.xml").decode("utf-8", errors="replace")
+                    info = zf.getinfo("word/document.xml")
+                    if info.file_size > 20_000_000:
+                        return "ERROR: DOCX document.xml is too large to read"
+                    xml = zf.read(info).decode("utf-8", errors="replace")
                 xml = xml.replace("</w:p>", "\n")
                 text = re.sub(r"<[^>]+>", "", xml)
                 import html as _html
@@ -494,10 +497,15 @@ class ToolRunner:
         elif suffix == ".epub":
             try:
                 chunks = []
+                total = 0
                 with zipfile.ZipFile(target) as zf:
                     for name in sorted(zf.namelist()):
                         if name.lower().endswith((".xhtml", ".html", ".htm")):
-                            raw = zf.read(name).decode("utf-8", errors="replace")
+                            info = zf.getinfo(name)
+                            total += int(info.file_size or 0)
+                            if info.file_size > 10_000_000 or total > 50_000_000:
+                                return "ERROR: EPUB text content is too large to read"
+                            raw = zf.read(info).decode("utf-8", errors="replace")
                             raw = re.sub(r"(?is)<(script|style).*?</\1>", " ", raw)
                             chunks.append(re.sub(r"(?s)<[^>]+>", " ", raw))
                 import html as _html
@@ -751,6 +759,10 @@ class ThothHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if getattr(self, "close_connection", False):
+            self.send_header("Connection", "close")
         if extra:
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -764,11 +776,48 @@ class ThothHandler(BaseHTTPRequestHandler):
     def send_error_json(self, status, message):
         self.send_json(status, {"error": str(message)})
 
+    def _allowed_hosts(self):
+        host = str(self.cfg.get("host") or "127.0.0.1").strip().lower().strip("[]")
+        allowed = {"127.0.0.1", "localhost", "::1"}
+        if host and host not in ("0.0.0.0", "::"):
+            allowed.add(host)
+        return allowed
+
+    def _validate_request_origin(self):
+        allowed = self._allowed_hosts()
+        raw_host = (self.headers.get("Host") or "").strip().lower()
+        if raw_host.startswith("["):
+            end = raw_host.find("]")
+            hostname = raw_host[1:end] if end > 0 else raw_host
+        else:
+            hostname = raw_host.split(":", 1)[0]
+        if not hostname or hostname not in allowed:
+            self.send_error_json(403, "forbidden Host header")
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and origin.lower() != "null":
+            parsed = urllib.parse.urlparse(origin)
+            origin_host = (parsed.hostname or "").strip("[]").lower()
+            if parsed.scheme not in ("http", "https") or origin_host not in allowed:
+                self.send_error_json(403, "cross-origin request rejected")
+                return False
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            self.send_error_json(403, "cross-site request rejected")
+            return False
+        return True
+
+    def _require_json_content_type(self):
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            raise ValueError("Content-Type must be application/json")
+
     def read_json(self):
+        self._require_json_content_type()
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
         if length > MAX_BODY:
+            self.close_connection = True
             raise ValueError("request body too large")
         raw = self.rfile.read(length)
         try:
@@ -798,6 +847,8 @@ class ThothHandler(BaseHTTPRequestHandler):
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
         try:
+            if not self._validate_request_origin():
+                return
             if path == "/api/health":
                 return self.send_json(200, {"ok": True, "version": VERSION})
             if path == "/api/status":
@@ -917,7 +968,8 @@ class ThothHandler(BaseHTTPRequestHandler):
             return self.send_static(rel)
         except FileNotFoundError:
             return self.send_error_json(404, "not found")
-        except (ProfileError, VaultError, BookError, LibraryError, EmbedError, VoiceError) as e:
+        except (ProfileError, VaultError, BookError, LibraryError, EmbedError, VoiceError,
+                SkillError, ProposalError) as e:
             return self.send_error_json(400, e)
         except Exception as e:
             log("GET error:", repr(e))
@@ -927,6 +979,8 @@ class ThothHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if not self._validate_request_origin():
+                return
             if path == "/api/voice/transcribe":
                 length = int(self.headers.get("Content-Length") or 0)
                 limit = int(self.cfg.get("voice_max_bytes", 16000000))
@@ -1017,6 +1071,8 @@ class ThothHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if not self._validate_request_origin():
+                return
             if path.startswith("/api/skills/"):
                 sid = urllib.parse.unquote(path[len("/api/skills/"):])
                 data = self.read_json()
@@ -1044,6 +1100,8 @@ class ThothHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if not self._validate_request_origin():
+                return
             if path.startswith("/api/skills/"):
                 sid = urllib.parse.unquote(path[len("/api/skills/"):])
                 self.skills.delete(sid)
@@ -1054,8 +1112,8 @@ class ThothHandler(BaseHTTPRequestHandler):
             self.profiles.delete(pid)
             return self.send_json(200, {"ok": True})
         except FileNotFoundError:
-            return self.send_error_json(404, "profile not found")
-        except ProfileError as e:
+            return self.send_error_json(404, "not found")
+        except (ProfileError, SkillError, ValueError) as e:
             return self.send_error_json(400, e)
         except Exception as e:
             log("DELETE error:", repr(e))
@@ -1271,6 +1329,8 @@ class ThothHandler(BaseHTTPRequestHandler):
         if not clean:
             raise ProfileError("nothing to save yet")
         mode = str(data.get("mode") or "chat")
+        if mode not in ("chat", "one_shot"):
+            raise ProfileError("mode must be one_shot or chat")
         model_ref = profile.get("model", "")
         model_id = resolve_model_id(self.cfg, model_ref)
         title = str(data.get("title") or (profile.get("name", "Session") + " session")).strip()
@@ -1305,16 +1365,21 @@ class ThothHandler(BaseHTTPRequestHandler):
         tmp.write_text(text, encoding="utf-8")
         tmp.replace(target)
         commit = None
+        commit_error = None
         try:
             commit = self.proposals._commit(rel, f"Thoth: save session log {rel}")
         except Exception as e:
+            commit_error = str(e)[:300]
             log("session log git commit failed:", repr(e))
         try:
             self.vault.update_file_index(rel)
         except Exception:
             pass
-        return {"ok": True, "path": rel, "filename": target.name, "title": title,
-                "commit": commit, "messages": len(clean)}
+        out = {"ok": True, "path": rel, "filename": target.name, "title": title,
+               "commit": commit, "messages": len(clean)}
+        if commit_error:
+            out["warning"] = "log saved but git commit failed: " + commit_error
+        return out
 
     def _run_agent(self, alias, messages, profile, ctx, model_ctx, max_tokens,
                    temperature, top_p, thinking, allowed_tools=None):
@@ -1332,10 +1397,14 @@ class ThothHandler(BaseHTTPRequestHandler):
             # Safety check: keep context within budget if tool results grow large.
             est = sum(estimate_tokens(m.get("content") or "") for m in messages)
             if est > model_ctx - max_tokens - 256:
-                # drop oldest non-system messages while keeping the last user/tool exchange
-                idx = 1
-                while len(messages) > 4 and est > model_ctx - max_tokens - 256:
-                    messages.pop(idx)
+                # Drop oldest complete user turn(s), never leaving an orphan tool message.
+                limit = model_ctx - max_tokens - 256
+                while len(messages) > 4 and est > limit:
+                    next_user = next((i for i in range(2, len(messages))
+                                      if messages[i].get("role") == "user"), None)
+                    if next_user is None:
+                        break
+                    del messages[1:next_user]
                     est = sum(estimate_tokens(m.get("content") or "") for m in messages)
             r = self._stream_round(alias, messages, temperature, top_p, max_tokens,
                                    thinking, first_token_at, allow_tools=True,
@@ -1365,11 +1434,14 @@ class ThothHandler(BaseHTTPRequestHandler):
             }
             messages.append(assistant_msg)
             for tc in tool_calls:
-                desc = tc["name"]
-                q = tc["args"].get("query") or tc["args"].get("path") or ""
-                if q:
-                    desc += f": {str(q)[:60]}"
-                self._sse({"type": "status", "message": f"vault: {desc}"})
+                if tc["name"] in INTERNAL_TOOL_IDS:
+                    self._sse({"type": "status", "message": "scene planning..."})
+                else:
+                    desc = tc["name"]
+                    q = tc["args"].get("query") or tc["args"].get("path") or ""
+                    if q:
+                        desc += f": {str(q)[:60]}"
+                    self._sse({"type": "status", "message": f"vault: {desc}"})
                 result_text = self.tools.run(tc["name"], tc["args"], ctx, self._sse)
                 messages.append({
                     "role": "tool", "tool_call_id": tc["id"],
@@ -1408,7 +1480,7 @@ class ThothHandler(BaseHTTPRequestHandler):
     def _stream_round(self, alias, messages, temperature, top_p, max_tokens, thinking,
                       outer_first_token_at, allow_tools=True, allowed_tools=None):
         """One streamed completion with tools. Returns content/tool_calls or None."""
-        url = llm_base_url(self.cfg) + "/v1/chat/completions"
+        url = llm_chat_url(self.cfg)
         provider = is_provider(self.cfg)
         body = {
             "model": alias,
@@ -1421,7 +1493,9 @@ class ThothHandler(BaseHTTPRequestHandler):
         if not provider:
             body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
         if allow_tools:
-            body["tools"] = specs_for(allowed_tools) if allowed_tools is not None else TOOLS
+            specs = specs_for(allowed_tools) if allowed_tools is not None else specs_for(DEFAULT_TOOL_IDS)
+            if specs:
+                body["tools"] = specs
         req = urllib.request.Request(
             url, data=json.dumps(body).encode("utf-8"),
             headers=llm_headers(self.cfg),
@@ -1563,7 +1637,9 @@ class ThothHandler(BaseHTTPRequestHandler):
 
     # ---- lifecycle --------------------------------------------------------
     def do_HEAD(self):
-        self.send_error_json(405, "method not allowed")
+        if not self._validate_request_origin():
+            return
+        self._headers(405, "application/json; charset=utf-8", 0)
 
 
 def make_server(cfg=None, host=None, port=None):
@@ -1616,7 +1692,7 @@ def prewarm_prefix(cfg, store, manager, profile_id):
             "chat_template_kwargs": {"enable_thinking": bool(prof.get("enable_thinking", False))},
         }
         req = urllib.request.Request(
-            llm_base_url(cfg) + "/v1/chat/completions",
+            llm_chat_url(cfg),
             data=json.dumps(body).encode("utf-8"),
             headers=llm_headers(cfg),
         )

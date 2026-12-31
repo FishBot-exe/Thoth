@@ -6,9 +6,12 @@ SHA256SUMS.txt into an output directory outside the repository by default so the
 continues to see a clean tree.
 """
 import argparse
+import gzip
 import hashlib
+import os
 import re
-import shutil
+import stat
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -29,11 +32,26 @@ def version():
 
 
 def iter_files():
-    for path in sorted(ROOT.rglob("*")):
-        rel = path.relative_to(ROOT)
+    names = None
+    if (ROOT / ".git").is_dir():
+        cp = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+        )
+        if cp.returncode == 0:
+            names = [n for n in cp.stdout.decode("utf-8", "replace").split("\0") if n]
+    if names is not None:
+        pairs = [(ROOT / name, name) for name in sorted(set(names))]
+    else:
+        pairs = []
+        for path in sorted(ROOT.rglob("*")):
+            rel = path.relative_to(ROOT)
+            pairs.append((path, rel.as_posix()))
+    for path, rel_name in pairs:
+        rel = Path(rel_name)
         if any(part in SKIP_DIRS for part in rel.parts):
             continue
-        if path.is_dir():
+        if not path.is_file():
             continue
         if path.name in SKIP_FILES or path.suffix in (".pyc", ".pyo"):
             continue
@@ -77,16 +95,25 @@ def main():
     files = list(iter_files())
     top = "thoth-workbench"
 
-    with tarfile.open(tar_path, "w:gz") as tf:
-        for path, rel in files:
-            info = tf.gettarinfo(str(path), arcname=f"{top}/{rel}")
-            info.uid = info.gid = 0
-            info.uname = info.gname = ""
-            with open(path, "rb") as f:
-                tf.addfile(info, f)
+    fixed_epoch = 1704067200  # 2024-01-01 UTC for reproducible archives
+    with open(tar_path, "wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as gz:
+            with tarfile.open(fileobj=gz, mode="w") as tf:
+                for path, rel in files:
+                    info = tf.gettarinfo(str(path), arcname=f"{top}/{rel}")
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = ""
+                    info.mtime = fixed_epoch
+                    with open(path, "rb") as f:
+                        tf.addfile(info, f)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for path, rel in files:
-            zf.write(path, f"{top}/{rel}")
+            info = zipfile.ZipInfo(f"{top}/{rel}", date_time=(2024, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            mode = path.stat().st_mode & 0o777
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            with open(path, "rb") as f:
+                zf.writestr(info, f.read())
 
     sums = out_dir / "SHA256SUMS.txt"
     lines = [f"{sha256(tar_path)}  {tar_path.name}", f"{sha256(zip_path)}  {zip_path.name}"]

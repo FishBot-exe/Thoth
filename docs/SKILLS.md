@@ -102,7 +102,8 @@ when a new conversation starts empty.
 
 Use the **Save log** button in the composer to write the full conversation to
 `sessions/YYYY-MM-DD-<profile>-<slug>.md` in the vault. Log saving is a manual UI action only;
-it is not exposed as a model tool. The file is committed to the vault git repo.
+it is not exposed as a model tool. The file is committed to the vault git repo when git is
+available (the UI reports a warning if a commit fails).
 
 ## Manuscript Editor (append to a working document)
 

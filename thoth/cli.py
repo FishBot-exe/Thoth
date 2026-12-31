@@ -149,7 +149,12 @@ def _fmt_bytes(n):
 
 
 def cmd_setup(args):
-    config_path = Path(args.config).expanduser() if args.config else paths.default_config_path()
+    if args.config:
+        config_path = Path(args.config).expanduser()
+    elif os.environ.get("THOTH_CONFIG"):
+        config_path = Path(os.environ["THOTH_CONFIG"]).expanduser()
+    else:
+        config_path = paths.default_config_path()
     if config_path.is_file():
         try:
             cfg = load_config(config_path)
@@ -661,9 +666,13 @@ def main(argv=None):
     mp.add_argument("-v", "--verbose", action="store_true")
     mp.set_defaults(func=cmd_models)
 
-    args = ap.parse_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    commands = {"setup", "run", "healthcheck", "discover", "models"}
+    if not raw or (raw[0] not in commands and raw[0] not in ("-h", "--help")):
+        raw = ["run"] + raw
+    args = ap.parse_args(raw)
     if not getattr(args, "cmd", None):
-        args = ap.parse_args(["run"] + (argv or []))
+        args = ap.parse_args(["run"] + raw)
     return args.func(args)
 
 

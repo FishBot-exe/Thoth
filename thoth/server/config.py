@@ -2,12 +2,13 @@
 import copy
 import json
 import os
+import secrets
 from pathlib import Path
 
 try:
-    from .paths import default_config_path
+    from .paths import default_config_path, default_config_values
 except ImportError:
-    from paths import default_config_path
+    from paths import default_config_path, default_config_values
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_CONFIG_PATH = ROOT / "config.json"
@@ -22,7 +23,9 @@ def _expand(value):
 
 
 def config_path_from_env(path=None):
-    raw = os.environ.get("THOTH_CONFIG") or path
+    if path:
+        return Path(path).expanduser()
+    raw = os.environ.get("THOTH_CONFIG")
     if raw:
         return Path(raw).expanduser()
     user = default_config_path()
@@ -36,6 +39,10 @@ def load_config(path=None):
     with open(cfg_path, encoding="utf-8") as f:
         cfg = json.load(f)
     cfg = copy.deepcopy(cfg)
+    # Fill missing keys from OS-appropriate defaults when loading a partial/older config.
+    base = default_config_values()
+    base.update(cfg)
+    cfg = base
 
     env_map = {
         "THOTH_HOST": "host",
@@ -74,12 +81,17 @@ def load_config(path=None):
         if "." in key:
             parent, child = key.split(".", 1)
             cfg.setdefault(parent, {})[child] = val
+            if key == "provider.api_key":
+                cfg["_provider_key_from_env"] = True
         else:
             cfg[key] = val
 
     cfg["port"] = int(cfg.get("port", 8090))
     cfg["min_free_mem_mb"] = int(cfg.get("min_free_mem_mb", 700))
-    cfg["auto_load_model"] = bool(cfg.get("auto_load_model", True))
+    alm = cfg.get("auto_load_model", True)
+    if isinstance(alm, str):
+        alm = alm.strip().lower() not in ("0", "false", "no", "off", "")
+    cfg["auto_load_model"] = bool(alm)
     cfg["backend"] = str(cfg.get("backend", "local")).strip().lower() or "local"
     if cfg["backend"] not in ("local", "provider"):
         cfg["backend"] = "local"
@@ -99,8 +111,10 @@ def load_config(path=None):
     prov["local"] = str(prov.get("local", False)).strip().lower() in (
         "1", "true", "yes", "on")
     cfg["provider"] = prov
-    cfg.setdefault("model_slots", {}) or cfg.__setitem__("model_slots", {})
-    cfg.setdefault("models", {})
+    if not isinstance(cfg.get("model_slots"), dict):
+        cfg["model_slots"] = {}
+    if not isinstance(cfg.get("models"), dict):
+        cfg["models"] = {}
 
     if not cfg.get("skills_dir") and cfg.get("vault"):
         cfg["skills_dir"] = str(Path(cfg["vault"]) / "00-system" / "skills")
@@ -134,12 +148,38 @@ def load_config(path=None):
 
 
 def save_config(cfg, path=None):
-    """Persist user-editable configuration (strips runtime-only keys)."""
+    """Persist user-editable configuration (strips runtime-only keys and env-only secrets)."""
     target = Path(path or cfg.get("_config_path") or default_config_path()).expanduser()
+    # Never overwrite the repository template config.
+    try:
+        if target.resolve() == TEMPLATE_CONFIG_PATH.resolve():
+            target = default_config_path()
+    except OSError:
+        pass
     target.parent.mkdir(parents=True, exist_ok=True)
     data = {k: v for k, v in cfg.items()
             if k not in RUNTIME_ONLY and not k.startswith("_")}
-    tmp = target.with_suffix(".json.tmp")
+    if cfg.get("_provider_key_from_env"):
+        # Do not persist a secret that came only from the environment; preserve any
+        # previously saved local key if one exists.
+        existing_key = ""
+        if target.is_file():
+            try:
+                old = json.loads(target.read_text(encoding="utf-8"))
+                existing_key = str(((old.get("provider") or {}).get("api_key")) or "")
+            except Exception:
+                pass
+        prov = dict(data.get("provider") or {})
+        if existing_key:
+            prov["api_key"] = existing_key
+        else:
+            prov.pop("api_key", None)
+        data["provider"] = prov
+    tmp = target.with_name(target.name + f".{secrets.token_hex(4)}.tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
     tmp.replace(target)
     return target

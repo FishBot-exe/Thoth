@@ -27,7 +27,7 @@ thoth/
 │  ├─ book.py          Build PDF orchestration + template catalog
 │  ├─ library.py       text-first reference library search
 │  └─ voice.py         whisper.cpp STT + TTS adapter
-├─ web/                static UI: index.html, style.css, themes.css, app.js, fonts, sprites
+├─ web/                static UI: index.html, style.css, themes.css, app.js, fonts, companions
 ├─ book/               build.py, rulebook.sty, general.sty, fonts, watermark, texture
 ├─ library/            ingest.py, index.py, fetch_urls.py
 ├─ companions/         generate.py (Pillow)

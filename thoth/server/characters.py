@@ -5,6 +5,27 @@ import json
 import struct
 import zlib
 
+MAX_CARD_META = 4 * 1024 * 1024
+
+
+def _safe_decompress(data):
+    d = zlib.decompressobj()
+    out = d.decompress(data, MAX_CARD_META + 1)
+    if len(out) > MAX_CARD_META or d.unconsumed_tail:
+        raise ValueError("character card metadata is too large")
+    out += d.flush()
+    if len(out) > MAX_CARD_META:
+        raise ValueError("character card metadata is too large")
+    return out
+
+
+def _as_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
 
 def _png_chunks(data):
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -13,6 +34,8 @@ def _png_chunks(data):
     while pos + 8 <= len(data):
         length, ctype = struct.unpack(">I4s", data[pos:pos + 8])
         pos += 8
+        if length < 0 or pos + length + 4 > len(data):
+            raise ValueError("truncated PNG chunk")
         chunk = data[pos:pos + length]
         pos += length + 4  # skip CRC
         yield ctype, chunk
@@ -29,17 +52,24 @@ def read_png_card(data):
                 elif ctype == b"zTXt":
                     key, rest = chunk.split(b"\0", 1)
                     if key == b"chara":
-                        raw = zlib.decompress(rest[1:])
+                        raw = _safe_decompress(rest[1:])
                         return json.loads(base64.b64decode(raw).decode("utf-8"))
                 elif ctype == b"iTXt":
                     key, rest = chunk.split(b"\0", 1)
                     if key == b"chara":
                         # key\0 compression_flag compression_method language\0 translated\0 text
+                        if len(rest) < 2:
+                            continue
+                        comp_flag, comp_method = rest[0], rest[1]
                         rest = rest[2:]
                         if b"\0" in rest:
                             rest = rest.split(b"\0", 1)[1]
                         if b"\0" in rest:
                             rest = rest.split(b"\0", 1)[1]
+                        if comp_flag == 1:
+                            if comp_method != 0:
+                                continue
+                            rest = _safe_decompress(rest)
                         return json.loads(base64.b64decode(rest).decode("utf-8"))
             except Exception:
                 continue
@@ -111,7 +141,7 @@ def card_to_profile(card, cfg):
         val = thoth_ext.get(src) if thoth_ext.get(src) is not None else d.get(src)
         if isinstance(val, str) and val.strip() and not card.get(dst):
             card[dst] = val.strip()
-    planning = bool(thoth_ext.get("planning", d.get("planning", False)))
+    planning = _as_bool(thoth_ext.get("planning", d.get("planning", False)))
     body = str(d.get("system_prompt") or "").strip()
     return {
         "name": name,

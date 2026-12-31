@@ -106,6 +106,18 @@
     pendingAppend: null,
     markdownFiles: [],
     appendTarget: "",
+    providerWarnPending: false,
+    profilesLoadError: false,
+    toolsUnrestricted: false,
+    storageWarned: false,
+    profileSaving: false,
+    skillImportBusy: false,
+    skillSaveBusy: false,
+    proposalBusy: new Set(),
+    searchSeq: 0,
+    sourceSeq: 0,
+    librarySeq: 0,
+    buildSeq: 0,
   };
   const companion = {
     flashState: null,
@@ -337,8 +349,8 @@
       localStorage.setItem("thoth.conversationIds", JSON.stringify(state.conversationIds));
       const trimmed = {};
       for (const key of ["chat", "one_shot"]) {
+        while (state.histories[key].length > 60) state.histories[key].shift();
         let list = state.histories[key].slice();
-        while (list.length > 60) list.shift();
         trimmed[key] = list.map((m) => ({
           id: m.id, role: m.role, content: m.content || "",
           reasoning: m.reasoning || "", profileName: m.profileName || "",
@@ -354,7 +366,12 @@
         }));
       }
       localStorage.setItem(LS.histories, JSON.stringify(trimmed));
-    } catch (_) { /* ignore quota errors */ }
+    } catch (_) {
+      if (!state.storageWarned) {
+        state.storageWarned = true;
+        try { showBanner("Browser storage limit reached; older history may not persist."); } catch (_) { /* ignore */ }
+      }
+    }
   }
 
   function nextId() {
@@ -695,6 +712,7 @@
   }
 
   let profileEncoderAngle = null;
+  let profileLoadSeq = 0;
   let profileDrumsName = "";
   let profileDrumCount = 0;
   let profileDrumTimer = null;
@@ -1144,6 +1162,8 @@
     const chat = state.mode === "chat";
     els.modeChat.classList.toggle("active", chat);
     els.modeOneShot.classList.toggle("active", !chat);
+    els.modeChat.setAttribute("aria-pressed", chat ? "true" : "false");
+    els.modeOneShot.setAttribute("aria-pressed", chat ? "false" : "true");
     if (els.modeToggle) els.modeToggle.dataset.mode = chat ? "chat" : "one_shot";
     if (els.modePhys) els.modePhys.setAttribute("aria-label", chat ? "Switch to One-shot mode" : "Switch to Conversation mode");
     els.modeHintText.textContent = chat
@@ -1181,17 +1201,37 @@
     return Boolean(p && p.enabled && p.warn_on_vault_send && !p.local);
   }
 
+  async function ensureProviderStatus() {
+    if (state.status && state.status.provider) return true;
+    try {
+      state.status = await api("/api/status");
+      renderStatusPopover(state.status);
+      return true;
+    } catch (_) {
+      showBanner("Could not verify the model backend; message not sent.");
+      return false;
+    }
+  }
+
+  function setProviderModalBlocking(on) {
+    els.input.disabled = Boolean(on);
+    els.send.disabled = Boolean(on);
+  }
+
   function askProviderWarning() {
     return new Promise((resolve) => {
       if (!providerNeedsWarning()) return resolve(true);
-      const p = state.status.provider;
+      const p = state.status.provider || {};
       state.providerWarnResolver = resolve;
+      state.providerWarnPreviousFocus = document.activeElement;
       els.providerWarningText.textContent =
         `You are connected to a remote provider (${p.model || "model"} at ${p.base_url || "remote URL"}). ` +
         "Your message and any vault/library content retrieved by tools will be sent off this device. " +
         "Continue with this message?";
       els.providerWarningDisable.checked = false;
+      setProviderModalBlocking(true);
       els.providerWarning.classList.remove("hidden");
+      try { els.providerWarningCancel.focus(); } catch (_) { /* ignore */ }
     });
   }
 
@@ -1203,6 +1243,10 @@
       }).catch(() => {});
     }
     els.providerWarning.classList.add("hidden");
+    setProviderModalBlocking(false);
+    const prev = state.providerWarnPreviousFocus;
+    state.providerWarnPreviousFocus = null;
+    if (prev && typeof prev.focus === "function") { try { prev.focus(); } catch (_) { /* ignore */ } }
     const r = state.providerWarnResolver;
     state.providerWarnResolver = null;
     if (r) r(Boolean(ok));
@@ -1276,7 +1320,8 @@
         method: "POST",
         body: JSON.stringify({ profile_id: state.profileId, mode: state.mode, messages: msgs }),
       });
-      showBanner(`Saved log to ${res.path}` + (res.commit ? ` · commit ${res.commit}` : ""));
+      showBanner(`Saved log to ${res.path}` + (res.commit ? ` · commit ${res.commit}` : "") +
+        (res.warning ? ` · ${res.warning}` : ""));
     } catch (err) {
       showBanner(err.message || String(err));
     } finally {
@@ -1287,7 +1332,7 @@
 
   // ---- send / stream -----------------------------------------------------
   async function sendMessage() {
-    if (state.streaming) return;
+    if (state.streaming || state.providerWarnPending) return;
     const text = els.input.value.trim();
     if (!text) return;
     let appendTarget = null;
@@ -1303,7 +1348,7 @@
   }
 
   async function sendText(text, opts = {}) {
-    if (state.streaming) return null;
+    if (state.streaming || state.providerWarnPending) return null;
     text = String(text || "").trim();
     if (!text) return null;
     const fromVoice = Boolean(opts.fromVoice);
@@ -1312,7 +1357,13 @@
       return null;
     }
     hideBanner();
-    if (!(await askProviderWarning())) return null;
+    if (!(await ensureProviderStatus())) return null;
+    if (providerNeedsWarning()) {
+      state.providerWarnPending = true;
+      let ok = false;
+      try { ok = await askProviderWarning(); } finally { state.providerWarnPending = false; }
+      if (!ok) return null;
+    }
     const history = currentHistory();
     const profile = currentProfile();
     const userMsg = { id: nextId(), role: "user", content: text };
@@ -1449,10 +1500,8 @@
         }
       };
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
+      const consumeBlocks = (final = false) => {
+        buf = buf.replace(/\r\n/g, "\n");
         let idx;
         while ((idx = buf.indexOf("\n\n")) >= 0) {
           const block = buf.slice(0, idx);
@@ -1465,7 +1514,25 @@
             }
           }
         }
+        if (final && buf.trim()) {
+          for (const line of buf.split("\n")) {
+            if (line.startsWith("data:")) {
+              const payload = line.slice(5).trim();
+              if (!payload) continue;
+              try { handle(JSON.parse(payload)); } catch (_) { /* ignore malformed frame */ }
+            }
+          }
+          buf = "";
+        }
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        consumeBlocks();
       }
+      buf += decoder.decode();
+      consumeBlocks(true);
       if (!doneSeen && !assistant.error && !assistant.content) {
         assistant.content = "(no response)";
       }
@@ -1528,6 +1595,8 @@
     noiseFloor: 0.01,
     lastTranscript: "",
     micReady: false,
+    pttPressed: false,
+    abort: null,
   };
 
   function updateVoiceUI() {
@@ -1695,6 +1764,8 @@
       voice.state = "recording";
       updateVoiceUI();
     } catch (err) {
+      voice.recorder = null;
+      voice.rec = null;
       showBanner("Could not start recording: " + (err && err.message ? err.message : err));
       voiceResume();
     }
@@ -1705,8 +1776,14 @@
     voice.state = "transcribing";
     updateVoiceUI();
     try {
-      if (voice.recorder.state !== "inactive") voice.recorder.stop();
-      else handleRecordingStopped(voice.rec);
+      if (voice.recorder.state !== "inactive") {
+        voice.recorder.stop();
+      } else {
+        const data = voice.rec;
+        voice.recorder = null;
+        voice.rec = null;
+        handleRecordingStopped(data);
+      }
     } catch (err) {
       voice.recorder = null;
       voice.rec = null;
@@ -1743,11 +1820,14 @@
     voice.busy = true;
     voice.state = "transcribing";
     updateVoiceUI();
+    const abort = new AbortController();
+    voice.abort = abort;
     try {
       const res = await fetch("/api/voice/transcribe", {
         method: "POST",
         headers: { "Content-Type": blob.type || "audio/webm" },
         body: blob,
+        signal: abort.signal,
       });
       let json = null;
       try { json = await res.json(); } catch (_) { json = null; }
@@ -1756,6 +1836,12 @@
       if (!text) {
         voice.busy = false;
         voiceResume();
+        return;
+      }
+      if (!voice.enabled) {
+        voice.busy = false;
+        voice.state = "off";
+        updateVoiceUI();
         return;
       }
       voice.lastTranscript = text;
@@ -1768,32 +1854,49 @@
         updateVoiceUI();
         return;
       }
-      const reply = assistant && !assistant.error ? (assistant.content || "").trim() : "";
-      if (assistant && assistant.error) {
+      if (!assistant) {
+        if (!els.input.value.trim()) {
+          els.input.value = text;
+          autoResizeInput();
+          showBanner("Voice transcript placed in the input; another reply was still running.");
+        }
+        voice.busy = false;
+        voiceResume();
+        return;
+      }
+      const reply = !assistant.error ? (assistant.content || "").trim() : "";
+      if (assistant.error) {
         showBanner("Voice reply error: " + assistant.error);
       }
-      if (reply) {
+      if (reply && voice.enabled) {
         voice.state = "speaking";
         updateVoiceUI();
         try {
-          await api("/api/voice/speak", { method: "POST", body: JSON.stringify({ text: reply }) });
+          await api("/api/voice/speak", {
+            method: "POST", body: JSON.stringify({ text: reply }),
+            signal: abort.signal,
+          });
         } catch (_) {
-          await browserSpeak(reply);
+          if (voice.enabled) await browserSpeak(reply);
         }
       }
       voice.busy = false;
-      voiceResume();
+      if (voice.enabled) voiceResume();
     } catch (err) {
       voice.busy = false;
-      showBanner("Voice error: " + (err && err.message ? err.message : err));
-      voiceResume();
+      if (!(err && err.name === "AbortError")) {
+        showBanner("Voice error: " + (err && err.message ? err.message : err));
+      }
+      if (voice.enabled) voiceResume();
     } finally {
+      if (voice.abort === abort) voice.abort = null;
       updateVoiceUI();
     }
   }
 
   async function toggleVoice() {
     if (voice.enabled) { stopVoice(); return; }
+    if (voice.starting) return;
     if (state.streaming) {
       showBanner("Wait for the current reply to finish before starting voice.");
       return;
@@ -1829,6 +1932,9 @@
   function stopVoice(silent) {
     voice.enabled = false;
     voice.starting = false;
+    voice.pttPressed = false;
+    if (voice.abort) { try { voice.abort.abort(); } catch (_) { /* ignore */ } voice.abort = null; }
+    if ("speechSynthesis" in window) { try { window.speechSynthesis.cancel(); } catch (_) { /* ignore */ } }
     if (voice.timer) { clearInterval(voice.timer); voice.timer = null; }
     if (voice.recorder) {
       const rec = voice.recorder;
@@ -1889,8 +1995,16 @@
     if (["transcribing", "thinking", "speaking"].includes(voice.state)) return;
     if (voice.state === "recording" && voice.rec && !voice.rec.manual) return;
     if (voice.state === "recording" && voice.rec && voice.rec.manual) return;
+    voice.pttPressed = true;
     if (!voice.micReady) {
-      ensureMic().then(() => pttStart()).catch((err) => showBanner("Microphone error: " + (err && err.message ? err.message : err)));
+      ensureMic().then(() => {
+        if (!voice.enabled || !voice.pttPressed || voice.busy || voice.recorder) return;
+        els.pttBtn.classList.add("active");
+        startRecording(true);
+      }).catch((err) => {
+        voice.pttPressed = false;
+        showBanner("Microphone error: " + (err && err.message ? err.message : err));
+      });
       return;
     }
     els.pttBtn.classList.add("active");
@@ -1899,6 +2013,7 @@
 
   function pttEnd(e) {
     if (e && e.cancelable) e.preventDefault();
+    voice.pttPressed = false;
     els.pttBtn.classList.remove("active");
     if (voice.enabled && voice.state === "recording" && voice.rec && voice.rec.manual) stopRecording();
   }
@@ -1927,7 +2042,8 @@
 
   async function proposalAction(action, id) {
     const prop = findProposal(id);
-    if (!prop) return;
+    if (!prop || state.proposalBusy.has(id)) return;
+    state.proposalBusy.add(id);
     try {
       const res = await api(`/api/proposals/${encodeURIComponent(id)}/${action}`, {
         method: "POST", body: JSON.stringify({}),
@@ -1938,11 +2054,14 @@
       refreshStatus();
     } catch (err) {
       showBanner(err.message || String(err));
+    } finally {
+      state.proposalBusy.delete(id);
     }
   }
 
   // ---- source viewer / search panel --------------------------------------
   async function openSourceViewer(kind, path, start, end, label) {
+    const seq = ++state.sourceSeq;
     kind = kind || "vault";
     els.sourcePanel.classList.remove("hidden");
     els.sourceTitle.textContent = label || path;
@@ -1954,6 +2073,7 @@
           path, start_page: start || "1", end_page: end || "",
         });
         const data = await api("/api/library/read?" + params.toString());
+        if (seq !== state.sourceSeq) return;
         els.sourceTitle.textContent = label || data.title || data.path;
         els.sourceMeta.textContent =
           `${data.path} · pages ${data.start_page}–${data.end_page} of ${data.total_pages}` +
@@ -1963,12 +2083,14 @@
       } else {
         const params = new URLSearchParams({ path, start: start || "1", end: end || "" });
         const data = await api("/api/vault/read?" + params.toString());
+        if (seq !== state.sourceSeq) return;
         els.sourceTitle.textContent = label || data.path;
         els.sourceMeta.textContent = `${data.path} · lines ${data.start_line}–${data.end_line} of ${data.total_lines}`;
         els.sourceContent.textContent = data.lines
           .map((l) => String(l.n).padStart(4, " ") + "| " + l.text).join("\n");
       }
     } catch (err) {
+      if (seq !== state.sourceSeq) return;
       els.sourceMeta.textContent = "";
       els.sourceContent.textContent = "Could not load source: " + (err.message || err);
     }
@@ -2049,17 +2171,20 @@
 
   async function runSearch() {
     const q = els.searchInput.value.trim();
+    const seq = ++state.searchSeq;
     if (!q) { els.searchResults.innerHTML = ""; return; }
     searchPanelError("");
     els.searchResults.textContent = "Searching…";
     try {
       const res = await api("/api/search?q=" + encodeURIComponent(q) + "&limit=12");
+      if (seq !== state.searchSeq) return;
       state.searchResults = res.results || [];
       state.indexStatus = res.index || state.indexStatus;
       state.libraryStatus = res.library || state.libraryStatus;
       renderIndexStats(res.index, res.library);
       renderSearchResults(state.searchResults);
     } catch (err) {
+      if (seq !== state.searchSeq) return;
       searchPanelError(err.message || String(err));
       els.searchResults.innerHTML = "";
     }
@@ -2100,22 +2225,26 @@
     const search = tab !== "library";
     els.searchTabSearch.classList.toggle("active", search);
     els.searchTabLibrary.classList.toggle("active", !search);
+    els.searchTabSearch.setAttribute("aria-pressed", search ? "true" : "false");
+    els.searchTabLibrary.setAttribute("aria-pressed", search ? "false" : "true");
     els.searchPane.classList.toggle("hidden", !search);
     els.libraryPane.classList.toggle("hidden", search);
     if (!search) loadLibraryDocs();
   }
 
   async function loadLibraryDocs() {
+    const seq = ++state.librarySeq;
     els.libraryDocs.textContent = "Loading…";
     try {
       const res = await api("/api/library/docs");
+      if (seq !== state.librarySeq) return;
       const docs = res.docs || [];
       state.libraryStatus = res.status || state.libraryStatus;
       if (state.libraryStatus) renderIndexStats(state.indexStatus, state.libraryStatus);
       const lib = res.status || {};
       els.libraryStats.textContent = docs.length
         ? `${docs.length} docs · ${lib.chunks || 0} chunks · ${lib.embedded || 0} embedded · ${lib.indexed_at || ""}`
-        : "Library is empty — ingest on the PC and run sync_library.sh.";
+        : "Library is empty — use the local library ingest/index pipeline.";
       els.libraryDocs.innerHTML = "";
       for (const d of docs) {
         const btn = document.createElement("button");
@@ -2138,6 +2267,7 @@
         els.libraryDocs.appendChild(btn);
       }
     } catch (err) {
+      if (seq !== state.librarySeq) return;
       els.libraryStats.textContent = "";
       els.libraryDocs.textContent = "Could not load library: " + (err.message || err);
     }
@@ -2283,6 +2413,7 @@
   }
 
   async function openBuildPanel() {
+    const seq = ++state.buildSeq;
     els.buildPanel.classList.remove("hidden");
     buildError("");
     els.buildStatus.classList.add("hidden");
@@ -2295,6 +2426,7 @@
         api("/api/book/recent"),
         api("/api/status").catch(() => null),
       ]);
+      if (seq !== state.buildSeq) return;
       if (status) {
         state.status = status;
         state.bookPdfReady = !(status.tools && status.tools.pdf && status.tools.pdf.ready === false);
@@ -2314,6 +2446,7 @@
       renderBookFiles();
       renderRecentBuilds(state.bookRecent);
     } catch (err) {
+      if (seq !== state.buildSeq) return;
       buildError(err.message || String(err));
     }
   }
@@ -2569,7 +2702,7 @@
   function fillForm(p) {
     els.pfName.value = p.name || "";
     els.pfDesc.value = p.description || "";
-    if (p.model) els.pfModel.value = p.model;
+    els.pfModel.value = p.model || "";
     els.pfTemp.value = p.temperature != null ? p.temperature : 0.7;
     els.pfTopp.value = p.top_p != null ? p.top_p : 0.9;
     els.pfMax.value = p.max_tokens != null ? p.max_tokens : 1200;
@@ -2591,12 +2724,14 @@
       }
     }
     renderSkills(p.skills || []);
+    state.toolsUnrestricted = p.tools == null;
     renderTools(p.tools == null ? null : (p.tools || []));
     applyProfileTypeUI();
     els.pfSaved.textContent = "";
   }
 
   function newProfileForm() {
+    profileLoadSeq += 1;
     state.editingId = null;
     const models = state.models || [];
     fillForm({
@@ -2611,13 +2746,17 @@
 
   async function loadProfileIntoForm(id) {
     panelError("");
+    const seq = ++profileLoadSeq;
     if (!id) { newProfileForm(); return; }
     try {
       const prof = await api("/api/profiles/" + encodeURIComponent(id));
+      if (seq !== profileLoadSeq) return;
       state.editingId = prof.id;
       fillForm(prof);
       els.deleteProfile.disabled = state.profiles.length <= 1;
     } catch (err) {
+      if (seq !== profileLoadSeq) return;
+      state.editingId = null;
       panelError(err.message || String(err));
     }
   }
@@ -2625,16 +2764,20 @@
   async function openProfilesPanel() {
     els.panel.classList.remove("hidden");
     panelError("");
-    const loads = [ensureModelsLoaded()];
-    loads.push(loadSkillsRemote().catch((err) => panelError(err.message || String(err))));
-    loads.push(loadToolsRemote().catch((err) => panelError(err.message || String(err))));
+    let loadFailed = false;
+    const fail = (err) => { loadFailed = true; panelError(err.message || String(err)); };
+    const loads = [ensureModelsLoaded().catch(fail)];
+    loads.push(loadSkillsRemote().catch(fail));
+    loads.push(loadToolsRemote().catch(fail));
     await Promise.all(loads);
     populateModelSelect();
     try {
       await loadProfiles();
     } catch (err) {
-      panelError(err.message || String(err));
+      fail(err);
     }
+    state.profilesLoadError = loadFailed;
+    els.saveProfile.disabled = loadFailed;
     const selected = state.profileId || (state.profiles[0] && state.profiles[0].id) || "";
     populateEditSelect(selected);
     await loadProfileIntoForm(selected);
@@ -2665,8 +2808,12 @@
   }
 
   async function saveProfile() {
+    if (state.profileSaving || state.profilesLoadError) return null;
     panelError("");
     els.pfSaved.textContent = "";
+    const chosenTools = selectedToolIds();
+    const toolsValue = (state.toolsUnrestricted && chosenTools.length === state.tools.length)
+      ? null : chosenTools;
     const payload = {
       name: els.pfName.value.trim(),
       description: els.pfDesc.value.trim(),
@@ -2680,9 +2827,11 @@
       system_prompt: els.pfPrompt.value,
       kind: els.pfKind.value,
       skills: selectedSkillIds(),
-      tools: selectedToolIds(),
+      tools: toolsValue,
       card: collectCard(),
     };
+    state.profileSaving = true;
+    els.saveProfile.disabled = true;
     try {
       let result;
       if (state.editingId) {
@@ -2696,6 +2845,7 @@
       await loadProfiles();
       populateEditSelect(result.id);
       fillForm(result);
+      els.deleteProfile.disabled = state.profiles.length <= 1;
       els.pfSaved.textContent = "Saved";
       updateModeUI();
       refreshStatus();
@@ -2703,6 +2853,9 @@
     } catch (err) {
       panelError(err.message || String(err));
       return null;
+    } finally {
+      state.profileSaving = false;
+      els.saveProfile.disabled = state.profilesLoadError;
     }
   }
 
@@ -2764,12 +2917,14 @@
   }
 
   async function importSkillSource() {
+    if (state.skillImportBusy) return;
     const source = els.skillImportSource.value.trim();
     if (!source) {
       els.skillImportStatus.textContent = "Enter a folder, .zip path, or Git URL first.";
       return;
     }
     const selected = selectedSkillIds();
+    state.skillImportBusy = true;
     els.skillImportStatus.textContent = "Importing…";
     try {
       const res = await api("/api/skills/import", {
@@ -2782,10 +2937,13 @@
     } catch (err) {
       els.skillImportStatus.textContent = "";
       panelError(err.message || String(err));
+    } finally {
+      state.skillImportBusy = false;
     }
   }
 
   async function saveSkillEditor() {
+    if (state.skillSaveBusy) return;
     panelError("");
     const name = els.skName.value.trim().toLowerCase();
     const description = els.skDesc.value.trim();
@@ -2796,6 +2954,7 @@
       return;
     }
     const selected = selectedSkillIds();
+    state.skillSaveBusy = true;
     els.skStatus.textContent = "Saving…";
     try {
       await api("/api/skills/" + encodeURIComponent(name), {
@@ -2809,6 +2968,8 @@
     } catch (err) {
       els.skStatus.textContent = "";
       panelError(err.message || String(err));
+    } finally {
+      state.skillSaveBusy = false;
     }
   }
 
@@ -2831,6 +2992,7 @@
   }
 
   async function deleteSkill(id) {
+    if (state.skillImportBusy) return;
     if (!confirm(`Delete custom skill "${id}"?`)) return;
     panelError("");
     const selected = selectedSkillIds().filter((x) => x !== id);
@@ -2845,7 +3007,7 @@
   }
 
   async function deleteProfile() {
-    if (!state.editingId) return;
+    if (!state.editingId || state.profileSaving) return;
     const name = els.pfName.value.trim() || state.editingId;
     if (!confirm(`Delete profile "${name}"? This deletes its Markdown file from the vault.`)) return;
     panelError("");
@@ -2882,7 +3044,7 @@
     });
     els.clearBtn.addEventListener("click", clearCurrent);
     els.brand.addEventListener("click", openThemesPanel);
-    if (els.companion) els.companion.addEventListener("click", () => flashCompanion("tap", 900));
+    if (els.companion) els.companion.addEventListener("click", (e) => { e.stopPropagation(); flashCompanion("tap", 900); });
     els.themesClose.addEventListener("click", closeThemesPanel);
     els.themesPanel.addEventListener("click", (e) => {
       if (e.target === els.themesPanel) closeThemesPanel();
@@ -2903,6 +3065,12 @@
     els.pttBtn.addEventListener("pointerup", pttEnd);
     els.pttBtn.addEventListener("pointercancel", pttEnd);
     els.pttBtn.addEventListener("pointerleave", pttEnd);
+    els.pttBtn.addEventListener("keydown", (e) => {
+      if ((e.key === " " || e.key === "Enter") && !e.repeat) { e.preventDefault(); pttStart(e); }
+    });
+    els.pttBtn.addEventListener("keyup", (e) => {
+      if (e.key === " " || e.key === "Enter") { e.preventDefault(); pttEnd(e); }
+    });
     window.addEventListener("beforeunload", () => stopVoice(true));
 
     els.profileSelect.addEventListener("change", () => {
@@ -3038,6 +3206,7 @@
 
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
+      if (!els.providerWarning.classList.contains("hidden")) { finishProviderWarning(false); return; }
       if (!els.statusPopover.classList.contains("hidden")) setStatusPopover(false);
       else if (!els.themesPanel.classList.contains("hidden")) closeThemesPanel();
       else if (!els.sourcePanel.classList.contains("hidden")) closeSourceViewer();

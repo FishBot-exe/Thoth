@@ -23,6 +23,10 @@ class LibraryError(ValueError):
     pass
 
 
+def _sqlite_ro_uri(path):
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
 def quantize_int8(vec):
     n = math.sqrt(sum(float(x) * float(x) for x in vec)) or 1.0
     return bytes(max(0, min(255, int(round((float(x) / n) * 127.0)) + 128)) for x in vec)
@@ -75,7 +79,7 @@ class LibraryStore:
             return {"exists": False, "docs": 0, "chunks": 0, "embedded": 0,
                     "indexed_at": None, "dir": str(self.dir), "embed": self.embed.status() if self.embed else None}
         try:
-            con = sqlite3.connect(f"file:{self.index_path}?mode=ro", uri=True)
+            con = sqlite3.connect(_sqlite_ro_uri(self.index_path), uri=True)
             try:
                 meta = dict(con.execute("SELECT k,v FROM meta").fetchall())
             finally:
@@ -101,6 +105,8 @@ class LibraryStore:
     # ---- reading ----------------------------------------------------------
     def _resolve(self, path):
         rel = str(path or "").strip().replace("\\", "/")
+        if "\x00" in rel:
+            raise LibraryError("invalid library path")
         if rel.startswith("library/"):
             rel = rel[len("library/"):]
         rel = rel.lstrip("/")
@@ -162,29 +168,39 @@ class LibraryStore:
         ep = max(sp, min(ep, total))
         selected = [(n, t) for n, t in pages if sp <= n <= ep]
         out_parts = []
+        out_pages = []
         chars = 0
         truncated = False
         for n, t in selected:
-            chunk = f"[page {n}]\n{t}\n"
-            if chars + len(chunk) > max_chars:
-                out_parts.append(chunk[:max(0, max_chars - chars)])
+            prefix = f"[page {n}]\n"
+            chunk = prefix + t + "\n"
+            remaining = max_chars - chars
+            if remaining <= 0:
+                truncated = True
+                break
+            if len(chunk) > remaining:
+                piece = chunk[:remaining]
+                out_parts.append(piece)
+                kept_text = piece[len(prefix):] if len(piece) > len(prefix) else ""
+                out_pages.append({"page": n, "text": kept_text.rstrip("\n")})
                 truncated = True
                 break
             out_parts.append(chunk)
+            out_pages.append({"page": n, "text": t})
             chars += len(chunk)
         return {
             "source": "library", "path": "library/" + rel, "text_rel": rel,
             "title": title or target.stem, "collection": collection,
             "total_pages": total, "start_page": sp, "end_page": ep,
             "truncated": truncated, "text": "\n".join(out_parts).strip(),
-            "pages": [{"page": n, "text": t} for n, t in selected],
+            "pages": out_pages,
         }
 
     # ---- search -----------------------------------------------------------
     def _open(self):
         if not self.index_path.is_file():
             return None
-        con = sqlite3.connect(f"file:{self.index_path}?mode=ro", uri=True)
+        con = sqlite3.connect(_sqlite_ro_uri(self.index_path), uri=True)
         con.execute("PRAGMA busy_timeout=3000")
         return con
 
@@ -225,20 +241,21 @@ class LibraryStore:
         return out
 
     def _load_vectors(self, con):
-        st = self.index_path.stat()
-        key = (st.st_mtime_ns, st.st_size)
-        if self._vec_cache_key == key:
-            return
-        rows = con.execute("SELECT chunk_id, vec FROM vectors ORDER BY chunk_id").fetchall()
-        self._vec_ids = [r[0] for r in rows]
-        self._vec_blobs = [r[1] for r in rows]
-        self._vec_dim = len(self._vec_blobs[0]) if self._vec_blobs else 0
-        if np is not None and self._vec_blobs and self._vec_dim:
-            mat = np.frombuffer(b"".join(self._vec_blobs), dtype=np.uint8).reshape(len(self._vec_blobs), self._vec_dim)
-            self._vec_np = mat.astype(np.int16) - 128
-        else:
-            self._vec_np = None
-        self._vec_cache_key = key
+        with self._lock:
+            st = self.index_path.stat()
+            key = (st.st_mtime_ns, st.st_size)
+            if self._vec_cache_key == key:
+                return
+            rows = con.execute("SELECT chunk_id, vec FROM vectors ORDER BY chunk_id").fetchall()
+            self._vec_ids = [r[0] for r in rows]
+            self._vec_blobs = [r[1] for r in rows]
+            self._vec_dim = len(self._vec_blobs[0]) if self._vec_blobs else 0
+            if np is not None and self._vec_blobs and self._vec_dim:
+                mat = np.frombuffer(b"".join(self._vec_blobs), dtype=np.uint8).reshape(len(self._vec_blobs), self._vec_dim)
+                self._vec_np = mat.astype(np.int32) - 128
+            else:
+                self._vec_np = None
+            self._vec_cache_key = key
 
     def _semantic(self, con, query, limit):
         if not self.embed:
@@ -249,30 +266,31 @@ class LibraryStore:
             return []
         if not qvec:
             return []
-        self._load_vectors(con)
-        if not self._vec_ids:
-            return []
-        qbytes = quantize_int8(qvec)
-        dim = len(qbytes)
-        if dim != self._vec_dim:
-            return []
-        qints = [b - 128 for b in qbytes]
-        scores = []
-        if self._vec_np is not None and self._vec_dim == dim:
-            qnp = np.array(qints, dtype=np.int16)
-            sims = self._vec_np.dot(qnp).astype(np.float32) / (127.0 * 127.0)
-            top = np.argsort(-sims)[:limit * 3]
-            scores = [(int(self._vec_ids[int(i)]), float(sims[int(i)])) for i in top]
-        else:
-            for cid, blob in zip(self._vec_ids, self._vec_blobs):
-                if len(blob) != dim:
-                    continue
-                dot = 0
-                for b, q in zip(blob, qints):
-                    dot += (b - 128) * q
-                scores.append((cid, dot / (127.0 * 127.0)))
-            scores.sort(key=lambda x: -x[1])
-            scores = scores[:limit * 3]
+        with self._lock:
+            self._load_vectors(con)
+            if not self._vec_ids:
+                return []
+            qbytes = quantize_int8(qvec)
+            dim = len(qbytes)
+            if dim != self._vec_dim:
+                return []
+            qints = [b - 128 for b in qbytes]
+            scores = []
+            if self._vec_np is not None and self._vec_dim == dim:
+                qnp = np.array(qints, dtype=np.int32)
+                sims = self._vec_np.dot(qnp).astype(np.float32) / (127.0 * 127.0)
+                top = np.argsort(-sims)[:limit * 3]
+                scores = [(int(self._vec_ids[int(i)]), float(sims[int(i)])) for i in top]
+            else:
+                for cid, blob in zip(self._vec_ids, self._vec_blobs):
+                    if len(blob) != dim:
+                        continue
+                    dot = 0
+                    for b, q in zip(blob, qints):
+                        dot += (b - 128) * q
+                    scores.append((cid, dot / (127.0 * 127.0)))
+                scores.sort(key=lambda x: -x[1])
+                scores = scores[:limit * 3]
         return [(cid, float(sim)) for cid, sim in scores if sim > 0.15]
 
     def _hydrate(self, con, ids):

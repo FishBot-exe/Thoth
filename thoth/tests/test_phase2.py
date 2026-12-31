@@ -1,4 +1,5 @@
 import base64
+import http.client
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from pathlib import Path
 from server.characters import read_card_bytes, card_to_profile, export_card_json, read_png_card
 from server.profiles import parse_profile_text, profile_from_file
 from server.skills import SkillError, SkillStore, parse_skill_text
+from server.vault import VaultError, VaultStore
 from server.thothd import make_server
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -185,6 +187,21 @@ class Phase2UnitTests(unittest.TestCase):
             self.assertEqual(imported, ["imported-skill"])
             self.assertIn("imported-skill", {s["id"] for s in store.list()})
             self.assertTrue((vault / "00-system" / "skills" / "imported-skill" / "notes.txt").is_file())
+            # Self-import must not delete the installed skill.
+            with self.assertRaises(SkillError):
+                store.import_source(str(vault / "00-system" / "skills" / "imported-skill"))
+            self.assertTrue((vault / "00-system" / "skills" / "imported-skill" / "SKILL.md").is_file())
+            # Symlinks inside imported packages are rejected.
+            if os.name != "nt":
+                link_src = base / "src" / "link-skill"
+                link_src.mkdir(parents=True)
+                (link_src / "SKILL.md").write_text(
+                    "---\nname: link-skill\ndescription: Link test\n---\nbody\n", encoding="utf-8")
+                (base / "secret.txt").write_text("SECRET", encoding="utf-8")
+                (link_src / "leak.txt").symlink_to(base / "secret.txt")
+                with self.assertRaises(SkillError):
+                    store.import_source(str(link_src))
+                self.assertFalse((vault / "00-system" / "skills" / "link-skill").exists())
             # zip import
             zpath = base / "bundle.zip"
             with zipfile.ZipFile(zpath, "w") as zf:
@@ -253,6 +270,42 @@ class Phase2UnitTests(unittest.TestCase):
         prof2 = card_to_profile(json.loads(json.dumps({"name": "Solo", "first_mes": "Hi"})), cfg)
         self.assertEqual(prof2["name"], "Solo")
         self.assertEqual(prof2["card"]["first_message"], "Hi")
+
+    def test_vault_symlink_case_and_index_guards(self):
+        if os.name == "nt":
+            self.skipTest("symlink creation requires Windows privileges")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            vault = base / "vault"
+            (vault / "00-system" / "profiles").mkdir(parents=True)
+            secret_profile = vault / "00-system" / "profiles" / "thoth.md"
+            secret_profile.write_text("TOP-SECRET-PROFILE-NOTE", encoding="utf-8")
+            outside = base / "outside.txt"
+            outside.write_text("TOP-SECRET-OUTSIDE-FILE", encoding="utf-8")
+            (vault / "link.md").symlink_to(secret_profile)
+            (vault / "notes").symlink_to(vault / "00-system", target_is_directory=True)
+            (vault / "leak.md").symlink_to(outside)
+            (vault / "public.md").write_text("searchable public lantern text", encoding="utf-8")
+            cfg = {
+                "vault": str(vault),
+                "index_path": str(base / "idx.db"),
+                "state_dir": str(base / "state"),
+                "git_dir": str(base / "state" / "v.git"),
+            }
+            vs = VaultStore(cfg)
+            for bad in ("link.md", "notes/profiles/thoth.md", "00-SYSTEM/profiles/thoth.md",
+                        "Originals/x.md", "/etc/passwd"):
+                with self.assertRaises(VaultError, msg=bad):
+                    vs.resolve(bad, for_write=True)
+            # Indexing skips symlinks and protected 00-system content.
+            vs.reindex()
+            hits = vs.search("lantern")
+            self.assertTrue(hits and hits[0]["path"] == "public.md", hits)
+            self.assertEqual(vs.search("TOP-SECRET-OUTSIDE-FILE"), [])
+            self.assertEqual(vs.search("TOP-SECRET-PROFILE-NOTE"), [])
+            entries = vs.list_files("")["entries"]
+            self.assertNotIn("link.md", entries)
+            self.assertNotIn("leak.md", entries)
 
     def test_seed_profiles_parse(self):
         def cfg():
@@ -364,6 +417,8 @@ class Phase2ApiTests(unittest.TestCase):
                        check=False, capture_output=True)
 
     def req(self, method, path, data=None):
+        if data is None and method in ("POST", "PUT"):
+            data = {}
         body = json.dumps(data).encode() if data is not None else None
         req = urllib.request.Request(
             self.base + path, data=body, method=method,
@@ -403,6 +458,34 @@ class Phase2ApiTests(unittest.TestCase):
         st, p = self.json_req("POST", "/api/profiles", payload)
         self.assertEqual(st, 201, p)
         return p
+
+    def test_request_origin_content_type_and_security_headers(self):
+        port = int(self.base.rsplit(":", 1)[1])
+        def raw(method, path, body=None, headers=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request(method, path, body=body, headers=headers or {})
+            r = conn.getresponse()
+            data = r.read()
+            hdrs = dict(r.getheaders())
+            conn.close()
+            return r.status, data, hdrs
+        st, _, _ = raw("GET", "/api/health", headers={"Host": "evil.example"})
+        self.assertEqual(st, 403)
+        st, _, _ = raw("POST", "/api/reindex", body="{}",
+                       headers={"Content-Type": "application/json", "Origin": "https://evil.example"})
+        self.assertEqual(st, 403)
+        st, _, _ = raw("POST", "/api/reindex", body="{}", headers={"Content-Type": "text/plain"})
+        self.assertEqual(st, 400)
+        st, data, _ = raw("POST", "/api/reindex", body="{}",
+                          headers={"Content-Type": "application/json", "Origin": self.base})
+        self.assertEqual(st, 200, data)
+        st, data, hdrs = raw("GET", "/")
+        self.assertEqual(st, 200)
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertIn("frame-ancestors 'none'", hdrs.get("Content-Security-Policy", ""))
+        st, data, _ = raw("HEAD", "/")
+        self.assertEqual(st, 405)
+        self.assertEqual(data, b"")
 
     def test_skill_api_import_list_save_delete(self):
         st, d = self.json_req("GET", "/api/skills")
@@ -782,6 +865,31 @@ class Phase2ApiTests(unittest.TestCase):
         self.assertEqual(st, 400)
         self.assertIn("changed since", err.get("error", ""))
         self.assertEqual(self.doc.read_bytes(), changed)
+
+    def test_edit_proposal_rejects_stale_revision_and_concurrent_accept(self):
+        self.make_profile(name="Stale Probe")
+        events = self.stream_chat({
+            "profile_id": "stale-probe", "mode": "one_shot",
+            "messages": [{"role": "user", "content": "TRY_WRITE"}],
+        })
+        prop = [e["proposal"] for e in events if e["type"] == "proposal"][0]
+        # Change the file while keeping old_text unique; stale proposal must refuse.
+        self.doc.write_text(DOC + "\nUnrelated edit.\n", encoding="utf-8")
+        changed = self.doc.read_bytes()
+        st, err = self.json_req("POST", f"/api/proposals/{prop['id']}/accept", {})
+        self.assertEqual(st, 400)
+        self.assertIn("changed since", err.get("error", ""))
+        self.assertEqual(self.doc.read_bytes(), changed)
+        # Concurrent accept of a new-file proposal: exactly one succeeds.
+        import concurrent.futures
+        new_prop = self.proposals.create("new_file", "race.md", content="# Race\n", reason="race")
+        def accept_once(_):
+            return self.json_req("POST", f"/api/proposals/{new_prop['id']}/accept", {})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+            results = list(ex.map(accept_once, range(2)))
+        codes = sorted(st for st, _ in results)
+        self.assertEqual(codes, [200, 400], results)
+        self.assertTrue((self.vault / "race.md").is_file())
 
     def test_log_export_button_api_and_no_agent_tool(self):
         self.make_profile(name="Scribe Probe")

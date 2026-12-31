@@ -141,11 +141,11 @@ try {
     if ($TestChat) {
       try {
         $profiles = Invoke-RestMethod -Uri "$base/api/profiles" -TimeoutSec 5
-        $pid = $profiles.default_profile
-        if (-not $pid -and @($profiles.profiles).Count -gt 0) { $pid = $profiles.profiles[0].id }
-        if (-not $pid) { throw "no profile available" }
+        $profileId = $profiles.default_profile
+        if (-not $profileId -and @($profiles.profiles).Count -gt 0) { $profileId = $profiles.profiles[0].id }
+        if (-not $profileId) { throw "no profile available" }
         $chatBody = @{
-          profile_id = $pid
+          profile_id = $profileId
           mode = "one_shot"
           messages = @(@{ role = "user"; content = "Reply with exactly: OK" })
         } | ConvertTo-Json -Depth 5

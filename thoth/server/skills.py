@@ -1,7 +1,9 @@
 """Agent Skills-compatible skill registry and importer (SKILL.md folders)."""
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -37,7 +39,7 @@ def _scalar(raw):
 
 
 def parse_skill_text(text, directory_name=None):
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     if not text.startswith("---\n"):
         raise SkillError("SKILL.md must start with YAML front matter")
     end = text.find("\n---", 4)
@@ -250,9 +252,19 @@ class SkillStore:
                                  data.get("compatibility", ""))
         # validate round-trip before writing
         parse_skill_text(text, directory_name=sid)
-        dest = self.user_dir / sid
+        user_root = self.user_dir.resolve()
+        dest = (user_root / sid).resolve()
+        if dest.parent != user_root:
+            raise SkillError("invalid skill path")
+        if dest.is_symlink():
+            raise SkillError("cannot write through a symlinked skill folder")
         dest.mkdir(parents=True, exist_ok=True)
-        (dest / "SKILL.md").write_text(text, encoding="utf-8")
+        target = dest / "SKILL.md"
+        if target.is_symlink():
+            raise SkillError("cannot write through a symlinked SKILL.md")
+        tmp = dest / ".SKILL.md.tmp"
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(target)
         return self.get(sid)
 
     def delete(self, skill_id):
@@ -268,26 +280,61 @@ class SkillStore:
             raise FileNotFoundError(sid)
         shutil.rmtree(target)
 
-    def _import_dirs(self, root):
+    def _find_skill_dirs(self, root):
         root = Path(root)
+        if root.is_symlink():
+            raise SkillError("skill source may not be a symlink")
+        r = root.resolve()
+        if r.is_file() and r.name.lower() == "skill.md":
+            return [r.parent]
         candidates = []
-        if (root / "SKILL.md").is_file():
-            candidates = [root]
-        else:
-            for p in sorted(root.rglob("SKILL.md")):
-                candidates.append(p.parent)
-        imported = []
-        for d in candidates:
-            try:
-                data = parse_skill_text((Path(d) / "SKILL.md").read_text(encoding="utf-8"))
-            except Exception as e:
-                raise SkillError(str(e))
-            sid = data["name"]
-            dest = self.user_dir / sid
+        for dirpath, dirnames, filenames in os.walk(r, followlinks=False):
+            current = Path(dirpath)
+            for d in list(dirnames):
+                if (current / d).is_symlink():
+                    raise SkillError("skill packages may not contain symlinks")
+            for fn in filenames:
+                p = current / fn
+                if p.is_symlink():
+                    raise SkillError("skill packages may not contain symlinks")
+                if fn == "SKILL.md":
+                    candidates.append(current)
+        return sorted(candidates)
+
+    def _install_dir(self, d):
+        d = Path(d).resolve()
+        try:
+            data = parse_skill_text((d / "SKILL.md").read_text(encoding="utf-8"))
+        except Exception as e:
+            raise SkillError(str(e))
+        sid = data["name"]
+        user_root = self.user_dir.resolve()
+        dest = (user_root / sid).resolve()
+        if dest.parent != user_root:
+            raise SkillError("invalid skill destination")
+        if dest == d or d in dest.parents or dest in d.parents:
+            raise SkillError("cannot import a skill from its own installed destination")
+        if dest.exists() and dest.is_symlink():
+            raise SkillError("cannot replace a symlinked skill folder")
+        tmp_root = Path(tempfile.mkdtemp(prefix=".import-", dir=str(user_root)))
+        try:
+            tmp_dest = tmp_root / sid
+            shutil.copytree(d, tmp_dest, symlinks=True)
+            for p in tmp_dest.rglob("*"):
+                if p.is_symlink():
+                    raise SkillError("skill packages may not contain symlinks")
             if dest.exists():
                 shutil.rmtree(dest)
-            shutil.copytree(d, dest)
-            imported.append(sid)
+            tmp_dest.replace(dest)
+        finally:
+            shutil.rmtree(tmp_root, ignore_errors=True)
+        return sid
+
+    def _import_dirs(self, root):
+        candidates = self._find_skill_dirs(root)
+        imported = []
+        for d in candidates:
+            imported.append(self._install_dir(d))
         if not imported:
             raise SkillError("no valid SKILL.md found in source")
         return imported
@@ -298,12 +345,18 @@ class SkillStore:
             raise SkillError("source is required")
         with tempfile.TemporaryDirectory(prefix="thoth-skill-") as td:
             tmp = Path(td)
-            if raw.startswith(("http://", "https://", "git@", "ssh://")) or raw.endswith(".git"):
+            if raw.startswith("-"):
+                raise SkillError("invalid skill source")
+            is_remote = raw.startswith(("http://", "https://", "git@", "ssh://"))
+            is_git_path = raw.endswith(".git")
+            if is_remote or is_git_path:
                 if not shutil.which("git"):
                     raise SkillError("git is required to import from a repository URL")
                 target = tmp / "repo"
-                res = subprocess.run(["git", "clone", "--depth", "1", raw, str(target)],
-                                     capture_output=True, text=True, timeout=120)
+                res = subprocess.run(
+                    ["git", "-c", "protocol.file.allow=never", "clone", "--depth", "1",
+                     "--", raw, str(target)],
+                    capture_output=True, text=True, timeout=120)
                 if res.returncode != 0:
                     raise SkillError("git clone failed: " + (res.stderr or res.stdout).strip()[:300])
                 return self._import_dirs(target)
@@ -316,10 +369,35 @@ class SkillStore:
                 ex = tmp / "zip"
                 try:
                     with zipfile.ZipFile(p) as zf:
-                        for info in zf.infolist():
-                            if Path(info.filename).is_absolute() or ".." in Path(info.filename).parts:
+                        infos = zf.infolist()
+                        if len(infos) > 10000:
+                            raise SkillError("zip has too many members")
+                        total = 0
+                        for info in infos:
+                            mode = (info.external_attr >> 16) & 0o170000
+                            if stat.S_ISLNK(mode):
+                                raise SkillError("zip contains symlinks")
+                            raw_name = info.filename.replace("\\", "/")
+                            if raw_name.startswith("/") or (len(raw_name) >= 2 and raw_name[1] == ":"):
                                 raise SkillError("unsafe path in zip")
-                        zf.extractall(ex)
+                            parts = [p for p in raw_name.split("/") if p not in ("", ".")]
+                            if any(p == ".." for p in parts):
+                                raise SkillError("unsafe path in zip")
+                            target = (ex / Path(*parts)).resolve() if parts else None
+                            if target is None:
+                                continue
+                            base = ex.resolve()
+                            if target != base and base not in target.parents:
+                                raise SkillError("unsafe path in zip")
+                            if info.is_dir():
+                                target.mkdir(parents=True, exist_ok=True)
+                                continue
+                            total += int(info.file_size or 0)
+                            if total > 200 * 1024 * 1024:
+                                raise SkillError("zip expands beyond size limit")
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            with zf.open(info) as src, open(target, "wb") as dst:
+                                shutil.copyfileobj(src, dst)
                 except SkillError:
                     raise
                 except Exception as e:

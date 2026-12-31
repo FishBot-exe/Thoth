@@ -37,6 +37,16 @@ def llm_base_url(cfg):
     return str(cfg.get("llama_url") or "http://127.0.0.1:8080").rstrip("/")
 
 
+def llm_chat_url(cfg):
+    """Return the chat-completions URL, tolerating base URLs with or without /v1."""
+    base = llm_base_url(cfg).rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
 def llm_headers(cfg):
     headers = {"Content-Type": "application/json"}
     if is_provider(cfg):
@@ -159,7 +169,23 @@ class ModelManager:
 
     def healthy(self):
         if self.backend == "provider":
-            return bool(self.provider.get("base_url") and self.provider.get("model"))
+            base = str(self.provider.get("base_url") or "").rstrip("/")
+            model = str(self.provider.get("model") or "")
+            if not base or not model:
+                return False
+            root = base[:-3] if base.endswith("/v1") else base
+            url = root + "/v1/models"
+            req = urllib.request.Request(url, headers=llm_headers(self.cfg))
+            try:
+                with urllib.request.urlopen(req, timeout=2) as r:
+                    data = json.load(r)
+                rows = data.get("data") if isinstance(data, dict) else None
+                if not isinstance(rows, list):
+                    return False
+                ids = {str(row.get("id")) for row in rows if isinstance(row, dict) and row.get("id")}
+                return (not ids) or (model in ids)
+            except Exception:
+                return False
         data = self._get_json("/health")
         return bool(data and data.get("status") in ("ok", "no slot available"))
 
@@ -171,10 +197,68 @@ class ModelManager:
                     return int(line.split()[1]) // 1024
                 except (IndexError, ValueError):
                     break
+        try:
+            import sys
+            if sys.platform == "win32":
+                import ctypes
+
+                class MEMORYSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                stat = MEMORYSTATUSEX()
+                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                    return int(stat.ullAvailPhys // (1024 * 1024))
+            if sys.platform == "darwin":
+                out = ""
+                try:
+                    import subprocess
+                    out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=5).stdout
+                except Exception:
+                    out = ""
+                page = 4096
+                for line in out.splitlines():
+                    if "page size of" in line:
+                        try:
+                            page = int(line.split("page size of")[1].split()[0])
+                        except Exception:
+                            pass
+                        break
+                pages = 0
+                for line in out.splitlines():
+                    if line.startswith(("Pages free:", "Pages inactive:", "Pages speculative:")):
+                        try:
+                            pages += int(line.split(":")[1].strip().rstrip("."))
+                        except Exception:
+                            pass
+                if pages:
+                    return int(pages * page // (1024 * 1024))
+        except Exception:
+            pass
         return None
 
+    def _pidfile(self):
+        return self.logs_dir / f"llama-{self.port}.pid"
+
     def _server_pids(self):
-        return llama_pids_for_port(self.port)
+        pids = list(llama_pids_for_port(self.port))
+        try:
+            pid = int(self._pidfile().read_text().strip())
+            if pid > 0 and pid != os.getpid() and pid not in pids:
+                pids.append(pid)
+        except Exception:
+            pass
+        return pids
 
     def _stop_server(self):
         if self._proc is not None:
@@ -212,6 +296,10 @@ class ModelManager:
             except Exception:
                 pass
             self._proc = None
+        try:
+            self._pidfile().unlink(missing_ok=True)
+        except Exception:
+            pass
 
     def _log_tail(self, lines=12):
         log = self.logs_dir / "llama-server.log"
@@ -344,17 +432,25 @@ class ModelManager:
                     cmd, stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
                     start_new_session=True, close_fds=True,
                 )
+                try:
+                    self._pidfile().write_text(str(self._proc.pid), encoding="utf-8")
+                except OSError:
+                    pass
 
-            deadline = time.time() + 240
-            while time.time() < deadline:
-                if self._proc.poll() is not None and not self._server_pids():
-                    raise ModelError("llama-server exited while loading:\n" + self._log_tail())
-                if self.served_model() == alias and self.healthy():
-                    served_ctx = self.served_context()
-                    if served_ctx in (None, context):
-                        return self.status()
-                time.sleep(1.5)
-            raise ModelError("model did not become ready in 4 minutes:\n" + self._log_tail())
+            try:
+                deadline = time.time() + 240
+                while time.time() < deadline:
+                    if self._proc.poll() is not None and not self._server_pids():
+                        raise ModelError("llama-server exited while loading:\n" + self._log_tail())
+                    if self.served_model() == alias and self.healthy():
+                        served_ctx = self.served_context()
+                        if served_ctx in (None, context):
+                            return self.status()
+                    time.sleep(1.5)
+                raise ModelError("model did not become ready in 4 minutes:\n" + self._log_tail())
+            except Exception:
+                self._stop_server()
+                raise
 
     def stop(self):
         with self._lock:

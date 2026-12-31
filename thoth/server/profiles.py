@@ -109,16 +109,17 @@ def _render_scalar(value):
     if isinstance(value, (int, float)):
         return str(value)
     text = "" if value is None else str(value)
-    if re.fullmatch(r"[A-Za-z0-9 _.,()/+@;%:-]*", text) and text.strip() == text \
+    if re.fullmatch(r"[A-Za-z0-9 _.,()/+;%_-]*", text) and text.strip() == text \
             and text.lower() not in ("true", "false", "yes", "no", "on", "off", "null", "~") \
-            and not re.fullmatch(r"-?\d+(\.\d+)?", text) and text != "":
+            and not re.fullmatch(r"-?\d+(\.\d+)?", text) and text != "" \
+            and not text.startswith("-"):
         return text
     return json.dumps(text, ensure_ascii=False)
 
 
 def parse_profile_text(text):
     """Return (front_dict, body). Tolerates missing front matter."""
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     front = {}
     body = text
     if text.startswith("---\n"):
@@ -173,12 +174,13 @@ def parse_profile_text(text):
                         if not nxt.strip():
                             j += 1
                             continue
+                        m = re.match(r"^\s*-\s+(.*)$", nxt)
+                        if m:
+                            items.append(_parse_scalar(m.group(1)))
+                            j += 1
+                            continue
                         if nxt.startswith((" ", "\t")):
-                            m = re.match(r"^\s*-\s+(.*)$", nxt)
-                            if m:
-                                items.append(_parse_scalar(m.group(1)))
-                            else:
-                                block.append(nxt.strip())
+                            block.append(nxt.strip())
                             j += 1
                             continue
                         break
@@ -446,6 +448,8 @@ class ProfileStore:
     def list(self):
         items = []
         for p in sorted(self.dir.glob("*.md")):
+            if not ID_RE.fullmatch(p.stem):
+                continue
             try:
                 prof = profile_from_file(p, self.cfg)
             except Exception:

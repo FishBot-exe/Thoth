@@ -1,8 +1,8 @@
 # Windows 11 Smoke Test (Gaming Drive + Local Ollama)
 
 This checklist is for validating a release candidate on a Windows 11 machine that reaches the
-repository on the gaming drive over Ethernet (mapped drive like `Z:\...` or a UNC path like
-`\\server\GaMiNg\projects\thoth-workbench`) and has a local Ollama instance running.
+repository on the gaming drive over Ethernet (a mapped drive or a UNC path such as
+`\\<server>\<share>\projects\thoth-workbench`) and has a local Ollama instance running.
 
 ## Before starting
 
@@ -36,7 +36,7 @@ Expected:
 
 Alternative non-interactive setup for a clean config:
 ```powershell
-.\bin\thoth.cmd setup --yes --backend ollama --ollama-url http://127.0.0.1:11434 ^
+.\bin\thoth.cmd setup --yes --backend ollama --ollama-url http://127.0.0.1:11434 `
   --ollama-model "<model-name-from-ollama-list>" --skip-embed
 ```
 (or `--backend local --tier mobile --no-download` to test the local shelf config without a large

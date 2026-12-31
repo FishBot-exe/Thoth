@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cli
-from server import discovery
+from server import discovery, tools
 from server.config import load_config
 from server.models import provider_public
 
@@ -117,6 +117,43 @@ class DiscoveryTests(unittest.TestCase):
                 else:
                     os.environ["THOTH_GGUF_SEARCH_DIRS"] = old
             self.assertEqual([g["name"] for g in found], ["demo-model-Q4_K_M.gguf"])
+
+    def test_model_download_checksum_and_safe_archive_extraction(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            good = base / "good.bin"
+            good.write_bytes(b"A" * 1024)
+            import hashlib
+            sha = hashlib.sha256(good.read_bytes()).hexdigest()
+            models = base / "models"
+            models.mkdir()
+            dest = models / "model.gguf"
+            dest.write_bytes(b"X" * 1024)  # same size, tampered
+            entry = {"label": "Test", "file": "model.gguf", "url": good.as_uri(),
+                     "sha256": sha, "bytes": 1024}
+            out = tools.download_model_entry(entry, models, log=lambda *a: None)
+            self.assertEqual(Path(out).read_bytes(), b"A" * 1024)
+            with self.assertRaises(RuntimeError):
+                tools.download_model_entry({**entry, "file": "../escape.gguf"}, models,
+                                           log=lambda *a: None)
+            # zip traversal rejected
+            import zipfile
+            z = base / "bad.zip"
+            with zipfile.ZipFile(z, "w") as zf:
+                zf.writestr("../escape.txt", "bad")
+            with self.assertRaises(RuntimeError):
+                tools._extract_archive(z, base / "ex")
+            self.assertFalse((base / "escape.txt").exists())
+            # tar link rejected
+            import tarfile, io
+            t = base / "bad.tar.gz"
+            with tarfile.open(t, "w:gz") as tf:
+                ti = tarfile.TarInfo("link")
+                ti.type = tarfile.SYMTYPE
+                ti.linkname = "/etc/passwd"
+                tf.addfile(ti)
+            with self.assertRaises(RuntimeError):
+                tools._extract_archive(t, base / "ex2")
 
     def test_setup_cli_ollama_autodetect_and_discover_command(self):
         with tempfile.TemporaryDirectory() as td:

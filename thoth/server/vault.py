@@ -51,6 +51,9 @@ class VaultStore:
 
     # ---- path safety ------------------------------------------------------
     def resolve(self, rel="", *, must_exist=False, for_write=False, allow_root=False):
+        raw = str(rel or "").strip().replace("\\", "/")
+        if raw.startswith("/") or raw.startswith("~") or re.match(r"^[A-Za-z]:", raw):
+            raise VaultError("path must be relative to the vault")
         rel = norm_rel(rel)
         if "\x00" in rel:
             raise VaultError("invalid path")
@@ -65,11 +68,30 @@ class VaultStore:
             raise VaultError("path is required")
         if any(p.startswith(".") for p in parts):
             raise VaultError("hidden paths are not allowed")
-        if for_write and any(p in PROTECTED_WRITE_PARTS for p in parts):
+        protected_fold = {p.casefold() for p in PROTECTED_WRITE_PARTS}
+        if for_write and any(p.casefold() in protected_fold for p in parts):
             raise VaultError("that folder is protected from edits")
+        # Reject symlinked write paths, including symlinked parent directories.
+        current = self.root
+        for part in parts:
+            current = current / part
+            try:
+                if current.is_symlink():
+                    if for_write:
+                        raise VaultError("symlinked paths cannot be edited")
+            except OSError:
+                pass
         candidate = (self.root / Path(*parts)).resolve()
         if candidate != self.root and self.root not in candidate.parents:
             raise VaultError("path is outside the vault")
+        try:
+            resolved_parts = candidate.relative_to(self.root).parts
+        except ValueError:
+            raise VaultError("path is outside the vault")
+        if any(p.startswith(".") for p in resolved_parts):
+            raise VaultError("hidden paths are not allowed")
+        if for_write and any(p.casefold() in protected_fold for p in resolved_parts):
+            raise VaultError("that folder is protected from edits")
         if must_exist and not candidate.exists():
             raise FileNotFoundError(rel)
         if for_write and candidate.suffix.lower() not in TEXT_EXTS:
@@ -88,7 +110,7 @@ class VaultStore:
             return {"path": self.relpath(path), "entries": [self.relpath(path)]}
         entries = []
         for child in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-            if child.name.startswith(".") or child.name in EXCLUDE_DIR_NAMES:
+            if child.name.startswith(".") or child.name in EXCLUDE_DIR_NAMES or child.is_symlink():
                 continue
             if child.is_dir():
                 if child.name in ("originals",):
@@ -145,17 +167,19 @@ class VaultStore:
         for dirpath, dirnames, filenames in os.walk(root):
             rel_dir = os.path.relpath(dirpath, root)
             rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+            protected_fold = {x.casefold() for x in PROTECTED_WRITE_PARTS}
             dirnames[:] = sorted(
                 d for d in dirnames
                 if not d.startswith(".") and d not in EXCLUDE_DIR_NAMES
-                and d not in PROTECTED_WRITE_PARTS and d != "originals"
+                and d.casefold() not in protected_fold and d.casefold() != "originals"
+                and not (Path(dirpath) / d).is_symlink()
                 and not self._excluded(f"{rel_dir}/{d}" if rel_dir else d)
             )
             for fn in sorted(filenames):
                 if fn.startswith("."):
                     continue
                 p = Path(dirpath) / fn
-                if p.suffix.lower() not in (".md", ".markdown"):
+                if p.is_symlink() or p.suffix.lower() not in (".md", ".markdown"):
                     continue
                 rel = f"{rel_dir}/{fn}" if rel_dir else fn
                 if self._excluded(rel):
@@ -181,7 +205,9 @@ class VaultStore:
             rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
             kept = []
             for d in sorted(dirnames):
-                if d.startswith(".") or d in EXCLUDE_DIR_NAMES or d == "originals":
+                if d.startswith(".") or d in EXCLUDE_DIR_NAMES or d.casefold() in ("originals", "00-system"):
+                    continue
+                if (Path(dirpath) / d).is_symlink():
                     continue
                 rel_child = f"{rel_dir}/{d}" if rel_dir else d
                 if self._excluded(rel_child):
@@ -191,12 +217,19 @@ class VaultStore:
             for fn in sorted(filenames):
                 if fn.startswith("."):
                     continue
-                if Path(fn).suffix.lower() not in INDEX_EXTS:
+                p = Path(dirpath) / fn
+                if p.is_symlink() or p.suffix.lower() not in INDEX_EXTS:
                     continue
                 rel = f"{rel_dir}/{fn}" if rel_dir else fn
                 if self._excluded(rel):
                     continue
-                yield Path(dirpath) / fn, rel
+                try:
+                    resolved = p.resolve()
+                except OSError:
+                    continue
+                if self.root not in resolved.parents:
+                    continue
+                yield p, rel
 
     @staticmethod
     def chunk_text(text, max_chars=800):
@@ -347,16 +380,20 @@ class VaultStore:
         with self._lock:
             if not self.index_exists():
                 return
-            path = self.root / norm_rel(rel)
+            try:
+                path = self.resolve(norm_rel(rel), must_exist=False)
+                rel_clean = self.relpath(path)
+            except (VaultError, ValueError, OSError):
+                return
             con = sqlite3.connect(str(self.index_path))
             try:
-                con.execute("DELETE FROM chunks WHERE path = ?", (norm_rel(rel),))
-                if path.is_file() and path.suffix.lower() in INDEX_EXTS and not self._excluded(norm_rel(rel)):
+                con.execute("DELETE FROM chunks WHERE path = ?", (rel_clean,))
+                if path.is_file() and path.suffix.lower() in INDEX_EXTS and not self._excluded(rel_clean):
                     try:
                         text = path.read_text(encoding="utf-8", errors="replace")
                     except OSError:
                         text = ""
-                    rows = [[norm_rel(rel), s, e, h, b] for s, e, h, b in self.chunk_text(text)]
+                    rows = [[rel_clean, s, e, h, b] for s, e, h, b in self.chunk_text(text)]
                     if rows:
                         con.executemany(
                             "INSERT INTO chunks(path,start_line,end_line,heading,body) VALUES (?,?,?,?,?)",

@@ -43,7 +43,7 @@ move, and delete proposals also verify the target revision before applying.
 
 | Symptom | Fix |
 |---|---|
-| Status says unreachable or model unavailable | Run `thoth healthcheck`; start Ollama/llama-server or re-run `thoth setup`; for local shelf check `thoth logs`? see logs folder in config. |
+| Status says unreachable or model unavailable | Run `thoth healthcheck`; start Ollama/llama-server or re-run `thoth setup`; model server logs are written under the configured `logs_dir`. |
 | Build PDF unavailable | Run `thoth setup --install-pdf` or install Pandoc + Tectonic; then reopen Build. |
 | Voice button unavailable | Run `thoth setup --install-voice` or install ffmpeg, whisper.cpp, Piper, and models. |
 | Remote provider warning appears every message | It is a safety prompt for off-device content; tick “Don’t warn again” or use a local Ollama/llama endpoint. |

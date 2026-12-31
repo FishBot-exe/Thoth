@@ -163,9 +163,7 @@ def public_tools():
 
 
 def specs_for(allowed_ids):
-    if allowed_ids is None:
-        return list(TOOLS)
-    allowed = set(allowed_ids)
+    allowed = set(DEFAULT_TOOL_IDS) if allowed_ids is None else set(allowed_ids)
     return [{"type": "function", "function": {
         "name": tid, "description": TOOL_SPECS[tid]["description"],
         "parameters": TOOL_SPECS[tid]["parameters"],

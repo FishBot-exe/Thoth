@@ -100,9 +100,17 @@ def detect_gpu():
             if b > 10 ** 9:
                 return "amd", "AMD GPU", round(b / (1024 ** 3), 1)
     if sys.platform == "darwin":
-        ram = total_ram_gb() or 0
-        eff = round(ram * 0.6, 1)
-        return "apple", "Apple Silicon / unified GPU", eff
+        is_arm = platform.machine().lower() in ("arm64", "aarch64")
+        if not is_arm:
+            try:
+                is_arm = _run(["sysctl", "-n", "hw.optional.arm64"]) == "1"
+            except Exception:
+                is_arm = False
+        if is_arm:
+            ram = total_ram_gb() or 0
+            eff = round(ram * 0.6, 1)
+            return "apple", "Apple Silicon / unified GPU", eff
+        return None, None, 0.0
     return None, None, 0.0
 
 

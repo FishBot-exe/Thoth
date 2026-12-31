@@ -7,8 +7,8 @@ Usage:
 Drops PDFs/EPUB/TXT/MD/HTML/DOCX from library-inbox/ into library/text/ as
 Markdown sidecars with page markers, extracts useful diagrams/images to
 library/assets/ (optional), and updates library/manifest.json. Original files
-stay in the inbox; set "sync_pdf": true on a manifest entry to copy a
-particular original alongside the built library.
+stay in the inbox; the boolean "sync_pdf" field is preserved in manifest metadata for
+custom deployment scripts (ingestion itself only writes text sidecars/images/index data).
 """
 import argparse
 import hashlib
@@ -28,6 +28,22 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_INBOX = ROOT / "library-inbox"
 DEFAULT_OUT = ROOT / "library"
 SUPPORTED = {".pdf", ".epub", ".txt", ".md", ".markdown", ".html", ".htm", ".docx"}
+MAX_PAGES = 5000
+MAX_ZIP_MEMBER = 100 * 1024 * 1024
+
+
+def _safe_zip_read(zf, name, max_bytes=MAX_ZIP_MEMBER):
+    try:
+        info = zf.getinfo(name)
+    except KeyError:
+        raise FileNotFoundError(name)
+    if info.file_size > max_bytes:
+        raise ValueError(f"archive member too large: {name}")
+    with zf.open(info) as f:
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"archive member too large: {name}")
+    return data
 
 
 def slugify(text):
@@ -131,6 +147,7 @@ def extract_pdf(path, images_dir, want_images=True, ocr=False):
         parts.pop()
     if pages is None or pages <= 0:
         pages = max(1, len(parts))
+    pages = min(pages, MAX_PAGES)
     while len(parts) < pages:
         parts.append("")
     parts = parts[:pages]
@@ -191,14 +208,14 @@ def extract_epub(path):
         title = prettify(path.stem)
         order = []
         try:
-            container = ET.fromstring(zf.read("META-INF/container.xml"))
+            container = ET.fromstring(_safe_zip_read(zf, "META-INF/container.xml"))
             ns = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
             rootfile = container.find(".//c:rootfile", ns)
             if rootfile is not None:
                 opf_path = rootfile.attrib.get("full-path")
                 if opf_path and opf_path in names:
                     opf_dir = str(Path(opf_path).parent)
-                    opf = ET.fromstring(zf.read(opf_path))
+                    opf = ET.fromstring(_safe_zip_read(zf, opf_path))
                     ns2 = {"o": "http://www.idpf.org/2007/opf", "dc": "http://purl.org/dc/elements/1.1/"}
                     t = opf.find(".//dc:title", ns2)
                     if t is not None and t.text:
@@ -220,7 +237,7 @@ def extract_epub(path):
             if name not in names:
                 continue
             try:
-                markup = zf.read(name).decode("utf-8", errors="replace")
+                markup = _safe_zip_read(zf, name).decode("utf-8", errors="replace")
             except Exception:
                 continue
             text = strip_html(markup)
@@ -236,7 +253,7 @@ def extract_epub(path):
 def extract_docx(path):
     try:
         with zipfile.ZipFile(path) as zf:
-            xml = zf.read("word/document.xml").decode("utf-8", errors="replace")
+            xml = _safe_zip_read(zf, "word/document.xml").decode("utf-8", errors="replace")
         root = ET.fromstring(xml)
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
         lines = []
@@ -322,6 +339,10 @@ def ingest(inbox, out_dir, want_images=True, ocr=False, force=False):
         doc_id = f"{collection}/{slug}"
         sha = sha256_file(src)
         old = existing.get(doc_id)
+        if old and old.get("source_file") != rel:
+            doc_id = f"{collection}/{slug}-{sha[:8]}"
+            old = existing.get(doc_id)
+            slug = f"{slug}-{sha[:8]}"
         text_rel = f"text/{collection}/{slug}.md"
         text_path = out_dir / text_rel
         if old and old.get("sha256") == sha and text_path.is_file() and not force:

@@ -206,6 +206,8 @@ class ApiTests(unittest.TestCase):
                        check=False, capture_output=True)
 
     def req(self, method, path, data=None):
+        if data is None and method in ("POST", "PUT"):
+            data = {}
         body = json.dumps(data).encode() if data is not None else None
         req = urllib.request.Request(
             self.base + path, data=body, method=method,

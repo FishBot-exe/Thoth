@@ -1,4 +1,5 @@
 """Voice helpers: whisper.cpp transcription + local text-to-speech adapter."""
+import base64
 import re
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ class VoiceError(ValueError):
 
 def _resolve_bin(value, fallback):
     raw = value or fallback
-    if "/" in str(raw):
+    if "/" in str(raw) or "\\" in str(raw):
         p = Path(raw).expanduser()
         return str(p) if p.is_file() else None
     return shutil.which(raw)
@@ -64,10 +65,14 @@ class VoiceService:
         tts_model_ok = True
         if self.tts_backend == "piper":
             tts_model_ok = bool(self.piper_model and self.piper_model.is_file())
-        ready = bool(self.enabled and whisper and ffmpeg and tts and model_ok and tts_model_ok)
+        stt_ready = bool(whisper and ffmpeg and model_ok)
+        tts_ready = bool(tts and tts_model_ok)
+        ready = bool(self.enabled and stt_ready and tts_ready)
         return {
             "enabled": bool(self.enabled),
             "ready": ready,
+            "stt_ready": bool(self.enabled and stt_ready),
+            "tts_ready": bool(self.enabled and tts_ready),
             "whisper": whisper,
             "whisper_model": str(self.whisper_model),
             "model_exists": model_ok,
@@ -91,8 +96,8 @@ class VoiceService:
         if len(audio_bytes) > self.max_bytes:
             raise VoiceError("audio recording is too large")
         st = self.status()
-        if not st["ready"]:
-            raise VoiceError(st.get("error") or "voice tools unavailable")
+        if not st.get("stt_ready"):
+            raise VoiceError("voice input tools unavailable: whisper-cli/ffmpeg/whisper model missing")
         ctype = (content_type or "").split(";")[0].strip().lower()
         ext = {
             "audio/webm": ".webm", "video/webm": ".webm", "audio/ogg": ".ogg",
@@ -141,8 +146,8 @@ class VoiceService:
         if len(spoken) > 3500:
             spoken = spoken[:3500].rsplit(" ", 1)[0] + "…"
         st = self.status()
-        if not st["ready"]:
-            raise VoiceError(st.get("error") or "voice tools unavailable")
+        if not st.get("tts_ready"):
+            raise VoiceError("voice output tools unavailable: TTS tool or voice model missing")
         timeout = min(240, max(30, int(len(spoken) / 8) + 30))
         t0 = time.monotonic()
         if self.tts_backend == "piper":
@@ -151,7 +156,8 @@ class VoiceService:
             cmd = [st["tts"], "-s", self.tts_stream, "-r", str(self.tts_rate)]
             try:
                 # pass text on stdin so leading dashes/options are never misread by the TTS tool
-                res = subprocess.run(cmd, input=spoken, capture_output=True, text=True, timeout=timeout)
+                res = subprocess.run(cmd, input=spoken, capture_output=True, text=True,
+                                     encoding="utf-8", errors="replace", timeout=timeout)
             except subprocess.TimeoutExpired:
                 raise VoiceError("text-to-speech timed out")
             if res.returncode != 0:
@@ -168,7 +174,8 @@ class VoiceService:
             try:
                 res = subprocess.run(
                     [st["tts"], "--model", st["tts_model"], "--output_file", str(wav)],
-                    input=spoken, capture_output=True, text=True, timeout=timeout,
+                    input=spoken, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=timeout,
                 )
             except subprocess.TimeoutExpired:
                 raise VoiceError("text-to-speech timed out")
@@ -181,8 +188,10 @@ class VoiceService:
             elif sys.platform == "darwin":
                 player = [shutil.which("afplay") or "afplay"]
             elif sys.platform == "win32":
-                player = ["powershell", "-NoProfile", "-Command",
-                          f"(New-Object Media.SoundPlayer '{str(wav)}').PlaySync()"]
+                encoded = base64.b64encode(str(wav).encode("utf-8")).decode("ascii")
+                script = ("$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"
+                          + encoded + "')); (New-Object Media.SoundPlayer $p).PlaySync()")
+                player = ["powershell", "-NoProfile", "-Command", script]
             else:
                 ffplay = shutil.which("ffplay")
                 if ffplay:
@@ -194,7 +203,8 @@ class VoiceService:
             if not player:
                 raise VoiceError("no audio player found for Piper output (install ffplay or set audio_player)")
             try:
-                play = subprocess.run(player + [str(wav)], capture_output=True, text=True, timeout=timeout)
+                play = subprocess.run(player + [str(wav)], capture_output=True, text=True,
+                                      encoding="utf-8", errors="replace", timeout=timeout)
             except subprocess.TimeoutExpired:
                 raise VoiceError("audio playback timed out")
             if play.returncode != 0:

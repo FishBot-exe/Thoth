@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -143,18 +144,82 @@ def _download(url, dest, sha256=None, log=print):
     return dest
 
 
+def _safe_extract_target(out_dir, member_name):
+    raw = str(member_name).replace("\\", "/")
+    if raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":"):
+        raise RuntimeError(f"unsafe archive path: {member_name}")
+    parts = [p for p in raw.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise RuntimeError(f"unsafe archive path: {member_name}")
+    if not parts:
+        return None
+    target = (out_dir / Path(*parts)).resolve()
+    base = out_dir.resolve()
+    if target != base and base not in target.parents:
+        raise RuntimeError(f"unsafe archive path: {member_name}")
+    return target
+
+
 def _extract_archive(archive, out_dir):
     archive = Path(archive)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     name = archive.name.lower()
+    max_members = 20000
+    max_total = 2 * 1024 * 1024 * 1024
     try:
         if name.endswith(".zip"):
             with zipfile.ZipFile(archive) as zf:
-                zf.extractall(out_dir)
+                infos = zf.infolist()
+                if len(infos) > max_members:
+                    raise RuntimeError("archive has too many members")
+                total = 0
+                for info in infos:
+                    mode = (info.external_attr >> 16) & 0o170000
+                    if stat.S_ISLNK(mode):
+                        raise RuntimeError("archive contains symlinks")
+                    target = _safe_extract_target(out_dir, info.filename)
+                    if target is None:
+                        continue
+                    if info.is_dir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    total += int(info.file_size or 0)
+                    if total > max_total:
+                        raise RuntimeError("archive expands beyond size limit")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
         elif name.endswith((".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tar")):
             with tarfile.open(archive, "r:*") as tf:
-                tf.extractall(out_dir)
+                members = tf.getmembers()
+                if len(members) > max_members:
+                    raise RuntimeError("archive has too many members")
+                total = 0
+                for member in members:
+                    if member.issym() or member.islnk() or member.ischr() or member.isblk() or member.isfifo():
+                        raise RuntimeError("archive contains links or special files")
+                    target = _safe_extract_target(out_dir, member.name)
+                    if target is None:
+                        continue
+                    if member.isdir():
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    if not member.isfile():
+                        continue
+                    total += int(member.size or 0)
+                    if total > max_total:
+                        raise RuntimeError("archive expands beyond size limit")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    src = tf.extractfile(member)
+                    if src is None:
+                        continue
+                    with src, open(target, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                    try:
+                        target.chmod(member.mode & 0o777)
+                    except OSError:
+                        pass
         else:
             shutil.copyfile(archive, out_dir / archive.name)
     except Exception as e:
@@ -191,7 +256,11 @@ def _install_github_binary(repo, asset_patterns, binary_names, tools_dir, log=pr
         raise RuntimeError(f"no {repo} release asset found for {sys.platform}/{_arch()}")
     with tempfile.TemporaryDirectory(prefix="thoth-tool-") as td:
         archive = Path(td) / asset["name"]
-        _download(asset["browser_download_url"], archive, log=log)
+        digest = str(asset.get("digest") or "")
+        sha256 = digest.split(":", 1)[1] if digest.lower().startswith("sha256:") else None
+        if not sha256:
+            log(f"warning: release asset {asset['name']} has no published checksum; downloading over HTTPS")
+        _download(asset["browser_download_url"], archive, sha256, log=log)
         ex = Path(td) / "extracted"
         _extract_archive(archive, ex)
         found = _find_file_under(ex, binary_names)
@@ -199,6 +268,17 @@ def _install_github_binary(repo, asset_patterns, binary_names, tools_dir, log=pr
             raise RuntimeError(f"binary not found inside {asset['name']}")
         dest = Path(tools_dir) / found.name
         shutil.copyfile(found, dest)
+        # Copy sidecar libraries/data shipped next to the executable (e.g. Piper DLLs).
+        try:
+            for item in found.parent.iterdir():
+                if item == found or item.name == dest.name:
+                    continue
+                if item.is_dir():
+                    shutil.copytree(item, Path(tools_dir) / item.name, dirs_exist_ok=True)
+                elif item.is_file():
+                    shutil.copyfile(item, Path(tools_dir) / item.name)
+        except OSError:
+            pass
         try:
             dest.chmod(dest.stat().st_mode | 0o111)
         except OSError:
@@ -264,29 +344,34 @@ def prewarm_tectonic(tectonic_bin, timeout=180, log=print):
     return False
 
 
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
 def download_model_entry(entry, models_dir, log=print):
-    """Download one catalog model entry into models_dir if missing."""
-    models_dir = Path(models_dir).expanduser()
+    """Download one catalog model entry into models_dir, always verifying SHA-256."""
+    models_dir = Path(models_dir).expanduser().resolve()
     models_dir.mkdir(parents=True, exist_ok=True)
-    dest = models_dir / entry["file"]
+    file_name = str(entry.get("file") or "")
+    if not file_name or Path(file_name).name != file_name or file_name in (".", ".."):
+        raise RuntimeError(f"invalid model filename: {file_name!r}")
+    dest = (models_dir / file_name).resolve()
+    if dest.parent != models_dir:
+        raise RuntimeError(f"model path escapes models directory: {file_name!r}")
+    expected = str(entry.get("sha256") or "").lower()
     if dest.is_file():
-        if entry.get("sha256"):
-            try:
-                if dest.stat().st_size == int(entry.get("bytes") or -1):
-                    return str(dest)
-            except Exception:
-                pass
-            # existing file with unknown integrity: verify checksum before skipping
-            h = hashlib.sha256()
-            with open(dest, "rb") as f:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    h.update(chunk)
-            if h.hexdigest().lower() == entry["sha256"].lower():
+        if expected:
+            if _sha256_file(dest) == expected:
                 return str(dest)
+            log(f"existing model checksum mismatch; re-downloading {entry['label']}")
         else:
             return str(dest)
     log(f"model {entry['label']}: {int(entry.get('bytes', 0)) / (1024 ** 3):.1f} GB")
-    _download(entry["url"], dest, entry.get("sha256"), log=log)
+    _download(entry["url"], dest, expected or None, log=log)
     return str(dest)
 
 

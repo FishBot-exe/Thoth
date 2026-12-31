@@ -2,9 +2,12 @@
 import json
 import os
 import re
+import secrets
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -40,6 +43,7 @@ class BookBuilder:
         self.state_dir = Path(cfg.get("state_dir", "~/.thoth/state")).expanduser()
         self.history_path = self.state_dir / "builds.json"
         self.timeout = int(cfg.get("book_build_timeout", 320))
+        self._lock = threading.RLock()
 
     def _history(self):
         try:
@@ -52,7 +56,7 @@ class BookBuilder:
 
     def _save_history(self, history):
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.history_path.with_suffix(".json.tmp")
+        tmp = self.history_path.with_name(self.history_path.name + f".{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps(history[:30], ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.history_path)
 
@@ -66,12 +70,13 @@ class BookBuilder:
                 d for d in dirnames
                 if not d.startswith(".") and d not in ("originals", "00-system", "01-reference")
                 and not (rel_dir == "" and d in EXCLUDE_TOP)
+                and not (Path(dirpath) / d).is_symlink()
             )
             for fn in sorted(filenames):
                 if fn.startswith("."):
                     continue
                 p = Path(dirpath) / fn
-                if p.suffix.lower() not in BOOK_EXTS:
+                if p.is_symlink() or p.suffix.lower() not in BOOK_EXTS:
                     continue
                 rel = f"{rel_dir}/{fn}" if rel_dir else fn
                 try:
@@ -95,7 +100,7 @@ class BookBuilder:
         except Exception:
             return str(self.out_dir)
 
-    def _command(self, source_rel, template=DEFAULT_TEMPLATE):
+    def _command(self, source_rel, template=DEFAULT_TEMPLATE, slug=None):
         build_script = self.assets_dir / "build.py"
         args = [
             "--vault", str(self.vault.root),
@@ -104,6 +109,8 @@ class BookBuilder:
             "--input", source_rel,
             "--template", template,
         ]
+        if slug:
+            args += ["--slug", slug]
         override = self.cfg.get("book_build_cmd")
         if override:
             return list(override) + args
@@ -129,7 +136,12 @@ class BookBuilder:
         if self.vault.root not in target.parents:
             raise BookError("source must be inside the vault")
         rel = self.vault.relpath(target)
-        cmd = self._command(rel, template)
+        slug = Path(rel).stem
+        with self._lock:
+            hist = self._history()
+        if any(h.get("filename") == f"{slug}.pdf" and h.get("source") != rel for h in hist):
+            slug = "-".join(Path(rel).with_suffix("").parts)[:80]
+        cmd = self._command(rel, template, slug=slug)
         t0 = time.time()
         env = dict(os.environ)
         pandoc = find_tool(self.cfg, "pandoc", "pandoc_bin")
@@ -139,16 +151,30 @@ class BookBuilder:
         if tectonic:
             env["THOTH_TECTONIC_BIN"] = tectonic
         try:
-            res = subprocess.run(
-                cmd, cwd=str(self.root), env=env, capture_output=True, text=True,
-                timeout=self.timeout,
+            proc = subprocess.Popen(
+                cmd, cwd=str(self.root), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, start_new_session=True,
             )
         except FileNotFoundError as e:
             raise BookError(f"build command not found: {e}")
+        try:
+            stdout, stderr = proc.communicate(timeout=self.timeout)
         except subprocess.TimeoutExpired:
+            try:
+                if os.name == "posix":
+                    os.killpg(proc.pid, signal.SIGKILL)
+                else:
+                    proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.communicate(timeout=5)
+            except Exception:
+                pass
             raise BookError("build timed out")
+        returncode = proc.returncode
         payload = None
-        for line in reversed((res.stdout or "").splitlines()):
+        for line in reversed((stdout or "").splitlines()):
             line = line.strip()
             if line.startswith("{") and line.endswith("}"):
                 try:
@@ -157,38 +183,39 @@ class BookBuilder:
                 except Exception:
                     pass
         if not payload:
-            err_tail = "\n".join(((res.stdout or "") + "\n" + (res.stderr or "")).strip().splitlines()[-20:])
-            raise BookError(f"build failed (exit {res.returncode}):\n{err_tail}")
-        if not payload.get("ok") or res.returncode != 0:
+            err_tail = "\n".join(((stdout or "") + "\n" + (stderr or "")).strip().splitlines()[-20:])
+            raise BookError(f"build failed (exit {returncode}):\n{err_tail}")
+        if not payload.get("ok") or returncode != 0:
             raise BookError(payload.get("error") or "build failed")
         result = dict(payload)
         result["template"] = result.get("template") or template
         result["elapsed_s"] = result.get("elapsed_s") or round(time.time() - t0, 2)
         result["output_rel"] = result.get("rel_output") or self._out_rel()
         result["output_url"] = "/api/book/pdf?file=" + result["filename"]
-        history = self._history()
-        history.insert(0, {
-            "ok": True,
-            "source": result.get("source"),
-            "filename": result.get("filename"),
-            "template": result.get("template"),
-            "output_rel": result.get("output_rel"),
-            "output_url": result.get("output_url"),
-            "pages": result.get("pages"),
-            "size_bytes": result.get("size_bytes"),
-            "elapsed_s": result.get("elapsed_s"),
-            "built_at": result.get("built_at") or time.strftime("%Y-%m-%d %H:%M:%S"),
-        })
-        # drop older duplicate entries for the same filename
-        seen = set()
-        deduped = []
-        for h in history:
-            fn = h.get("filename")
-            if fn in seen:
-                continue
-            seen.add(fn)
-            deduped.append(h)
-        self._save_history(deduped)
+        with self._lock:
+            history = self._history()
+            history.insert(0, {
+                "ok": True,
+                "source": result.get("source"),
+                "filename": result.get("filename"),
+                "template": result.get("template"),
+                "output_rel": result.get("output_rel"),
+                "output_url": result.get("output_url"),
+                "pages": result.get("pages"),
+                "size_bytes": result.get("size_bytes"),
+                "elapsed_s": result.get("elapsed_s"),
+                "built_at": result.get("built_at") or time.strftime("%Y-%m-%d %H:%M:%S"),
+            })
+            # drop older duplicate entries for the same filename
+            seen = set()
+            deduped = []
+            for h in history:
+                fn = h.get("filename")
+                if fn in seen:
+                    continue
+                seen.add(fn)
+                deduped.append(h)
+            self._save_history(deduped)
         return result
 
     def recent(self, limit=12):
@@ -199,7 +226,7 @@ class BookBuilder:
             if not fn or fn in seen:
                 continue
             p = self.out_dir / fn
-            if not p.is_file():
+            if p.is_symlink() or not p.is_file():
                 continue
             seen.add(fn)
             h = dict(h)
@@ -207,7 +234,7 @@ class BookBuilder:
             entries.append(h)
         if self.out_dir.is_dir():
             for p in sorted(self.out_dir.glob("*.pdf"), key=lambda x: x.stat().st_mtime, reverse=True):
-                if p.name in seen:
+                if p.name in seen or p.is_symlink():
                     continue
                 seen.add(p.name)
                 st = p.stat()
@@ -225,7 +252,16 @@ class BookBuilder:
         name = str(filename or "")
         if not re.fullmatch(r"[A-Za-z0-9._-]+\.pdf", name):
             raise BookError("invalid PDF filename")
+        out_root = self.out_dir.resolve()
         path = self.out_dir / name
-        if not path.is_file():
+        if path.is_symlink():
+            raise BookError("symlinked PDF files are not allowed")
+        try:
+            resolved = path.resolve()
+        except OSError:
+            raise BookError("invalid PDF path")
+        if resolved.parent != out_root:
+            raise BookError("PDF is outside the output directory")
+        if not resolved.is_file():
             raise FileNotFoundError(name)
-        return path
+        return resolved

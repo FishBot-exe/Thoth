@@ -30,11 +30,23 @@ if (-not $Py) {
   $rel = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "ThothWorkbench" }
   $asset = $rel.assets | Where-Object { $_.name -match "x86_64-pc-windows-msvc-install_only\.tar\.gz$" } | Select-Object -First 1
   if (-not $asset) { Write-Error "No portable Python asset found. Install Python 3.11+ manually and re-run."; exit 1 }
+  $digest = [string]$asset.digest
+  if (-not $digest.StartsWith("sha256:")) {
+    Write-Error "No published SHA-256 digest for portable Python asset; refusing unverified download."
+    exit 1
+  }
   $tmp = Join-Path $env:TEMP ("thoth-python-" + [guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
   $arc = Join-Path $tmp "python.tar.gz"
   Write-Host "Downloading $($asset.browser_download_url)"
   Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $arc -UseBasicParsing
+  $actual = (Get-FileHash -Algorithm SHA256 -Path $arc).Hash.ToLowerInvariant()
+  $expected = $digest.Substring(7).ToLowerInvariant()
+  if ($actual -ne $expected) {
+    Remove-Item -Recurse -Force $tmp
+    Write-Error "Portable Python checksum mismatch (expected $expected, got $actual)"
+    exit 1
+  }
   New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
   tar -xzf $arc -C $RuntimeDir
   Remove-Item -Recurse -Force $tmp
