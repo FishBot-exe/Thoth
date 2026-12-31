@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local state / user data (repo root only)
+/state/
+/logs/
+*.log
+/library-inbox/
+/library/
+/vault/
+/ThothVault/
+/ThothLibrary/
+/models/
+*.gguf
+*.db
+*.sqlite
+*.sqlite3
+
+# OS/editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

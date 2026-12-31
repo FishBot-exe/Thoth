@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Thoth">
+  <rect width="512" height="512" rx="96" fill="#0B1B2E"/>
+  <rect x="26" y="26" width="460" height="460" rx="74" fill="none" stroke="#D4AF5A" stroke-width="6" opacity="0.85"/>
+  <circle cx="268" cy="220" r="132" fill="#D4AF5A"/>
+  <circle cx="306" cy="190" r="112" fill="#0B1B2E" opacity="0.22"/>
+  <g fill="#F5F0E4">
+    <ellipse cx="332" cy="342" rx="92" ry="58" transform="rotate(-12 332 342)"/>
+    <path d="M274 336c-10-40-32-88-58-122l28-22c32 36 56 86 66 130z"/>
+    <circle cx="224" cy="192" r="31"/>
+    <path d="M204 176c-40 12-82 56-112 120 40-32 80-52 124-66z"/>
+    <path d="M322 388l-6 64M368 386l4 66" fill="none" stroke="#F5F0E4" stroke-width="12" stroke-linecap="round"/>
+  </g>
+  <g fill="#D4AF5A" opacity="0.9">
+    <path d="M132 420h44l-22 22z"/>
+    <path d="M194 432h32l-16 16z"/>
+    <path d="M116 462h24l-12 12z"/>
+  </g>
+</svg>

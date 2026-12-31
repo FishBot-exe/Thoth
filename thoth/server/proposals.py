@@ -1,0 +1,251 @@
+"""Edit proposals: nothing touches disk until the user accepts."""
+import difflib
+import json
+import secrets
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+try:
+    from .vault import VaultError, norm_rel
+except ImportError:
+    from vault import VaultError, norm_rel
+
+
+class ProposalError(ValueError):
+    pass
+
+
+def _diff(old_text, new_text, path):
+    old_lines = (old_text or "").splitlines(keepends=True)
+    new_lines = (new_text or "").splitlines(keepends=True)
+    diff = difflib.unified_diff(
+        old_lines, new_lines,
+        fromfile=f"a/{path}", tofile=f"b/{path}", n=3,
+    )
+    lines = []
+    for line in diff:
+        if line.endswith("\n"):
+            line = line[:-1]
+        lines.append(line)
+    return "\n".join(lines)
+
+
+class ProposalStore:
+    def __init__(self, cfg, vault):
+        self.cfg = cfg
+        self.vault = vault
+        self.state_dir = Path(cfg.get("state_dir", "~/thoth/state")).expanduser()
+        self.dir = self.state_dir / "proposals"
+        self.snapshots = self.state_dir / "snapshots"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.snapshots.mkdir(parents=True, exist_ok=True)
+        gd = cfg.get("git_dir") or ""
+        self.git_dir = Path(gd).expanduser() if gd else None
+
+    def _path(self, proposal_id):
+        if not isinstance(proposal_id, str) or not proposal_id.startswith("p-"):
+            raise ProposalError("invalid proposal id")
+        if any(c not in "0123456789abcdef-" for c in proposal_id[2:]):
+            raise ProposalError("invalid proposal id")
+        return self.dir / f"{proposal_id}.json"
+
+    def _save(self, proposal):
+        path = self._path(proposal["id"])
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(proposal, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+
+    def get(self, proposal_id):
+        path = self._path(proposal_id)
+        if not path.is_file():
+            raise FileNotFoundError(proposal_id)
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def create(self, kind, path, *, old_text=None, new_text=None, content=None,
+               reason="", profile_id=""):
+        if kind not in ("edit", "new_file"):
+            raise ProposalError("unknown proposal kind")
+        rel = norm_rel(path)
+        try:
+            target = self.vault.resolve(rel, for_write=True)
+        except VaultError as e:
+            raise ProposalError(str(e))
+        rel = self.vault.relpath(target)
+        reason = str(reason or "").strip()[:500]
+        if kind == "edit":
+            if not isinstance(old_text, str) or not isinstance(new_text, str):
+                raise ProposalError("old_text and new_text must be text")
+            if not old_text:
+                raise ProposalError("old_text is required")
+            if old_text == new_text:
+                raise ProposalError("new_text is identical to old_text")
+            if not target.is_file():
+                raise ProposalError(f"file does not exist: {rel} (use propose_new_file)")
+            current = target.read_text(encoding="utf-8", errors="replace")
+            count = current.count(old_text)
+            if count == 0:
+                raise ProposalError(
+                    "old_text was not found exactly; read the file and copy the exact text "
+                    "(including punctuation and line text)"
+                )
+            if count > 1:
+                raise ProposalError(
+                    f"old_text occurs {count} times; include more surrounding text so it matches exactly once"
+                )
+            new_full = current.replace(old_text, new_text, 1)
+            proposal = {
+                "id": "p-" + secrets.token_hex(6),
+                "kind": "edit",
+                "path": rel,
+                "old_text": old_text,
+                "new_text": new_text,
+                "diff": _diff(current, new_full, rel),
+                "reason": reason,
+                "profile_id": profile_id,
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "status": "pending",
+            }
+        else:
+            if not isinstance(content, str) or not content.strip():
+                raise ProposalError("content is required")
+            if target.exists():
+                raise ProposalError(f"file already exists: {rel} (choose a new path, never overwrite)")
+            if target.suffix.lower() != ".md":
+                raise ProposalError("new files must be .md")
+            proposal = {
+                "id": "p-" + secrets.token_hex(6),
+                "kind": "new_file",
+                "path": rel,
+                "content": content,
+                "diff": _diff("", content, rel),
+                "reason": reason,
+                "profile_id": profile_id,
+                "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "status": "pending",
+            }
+        self._save(proposal)
+        return proposal
+
+    def public(self, proposal):
+        return {
+            "id": proposal["id"],
+            "kind": proposal["kind"],
+            "path": proposal["path"],
+            "reason": proposal.get("reason", ""),
+            "diff": proposal.get("diff", ""),
+            "status": proposal.get("status", "pending"),
+            "commit": proposal.get("commit"),
+            "created_at": proposal.get("created_at"),
+            "accepted_at": proposal.get("accepted_at"),
+            "rejected_at": proposal.get("rejected_at"),
+        }
+
+    # ---- git helper -------------------------------------------------------
+    def _git(self, *args, timeout=60):
+        cmd = ["git"]
+        if self.git_dir is not None:
+            cmd += [f"--git-dir={self.git_dir}", f"--work-tree={self.vault.root}"]
+        else:
+            cmd += ["-C", str(self.vault.root)]
+        cmd += list(args)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return res
+
+    def git_ready(self):
+        if self.git_dir is not None:
+            return (self.git_dir / "HEAD").exists()
+        return (self.vault.root / ".git").exists()
+
+    def _ensure_git(self):
+        if not self.git_ready():
+            if self.git_dir is not None:
+                self.git_dir.parent.mkdir(parents=True, exist_ok=True)
+            res = self._git("init", "-q")
+            if res.returncode != 0:
+                raise ProposalError("git init failed: " + (res.stderr or res.stdout)[:300])
+            self._git("config", "user.name", "Thoth")
+            self._git("config", "user.email", "thoth@local")
+        else:
+            # Make sure a commit can be made even if user config is missing.
+            if self._git("config", "user.name").stdout.strip() == "":
+                self._git("config", "user.name", "Thoth")
+            if self._git("config", "user.email").stdout.strip() == "":
+                self._git("config", "user.email", "thoth@local")
+
+    def _commit(self, rel, message):
+        self._ensure_git()
+        add = self._git("add", "--", rel)
+        if add.returncode != 0:
+            raise ProposalError("git add failed: " + (add.stderr or add.stdout)[:300])
+        res = self._git("commit", "-q", "-m", message, "--", rel)
+        if res.returncode != 0:
+            raise ProposalError("git commit failed: " + (res.stderr or res.stdout)[:300])
+        head = self._git("rev-parse", "--short", "HEAD")
+        return head.stdout.strip()
+
+    # ---- accept / reject --------------------------------------------------
+    def accept(self, proposal_id):
+        proposal = self.get(proposal_id)
+        if proposal.get("status") != "pending":
+            raise ProposalError(f"proposal is already {proposal.get('status')}")
+        rel = proposal["path"]
+        target = self.vault.resolve(rel, for_write=True)
+
+        if proposal["kind"] == "edit":
+            if not target.is_file():
+                raise ProposalError(f"file no longer exists: {rel}")
+            original = target.read_text(encoding="utf-8", errors="replace")
+            old_text = proposal["old_text"]
+            count = original.count(old_text)
+            if count == 0:
+                raise ProposalError("file changed since proposal; old_text no longer matches exactly")
+            if count > 1:
+                raise ProposalError("file changed since proposal; old_text now matches more than once")
+            new_full = original.replace(old_text, proposal["new_text"], 1)
+            original_bytes = target.read_bytes()
+            snapshot = self.snapshots / f"{proposal_id}-{target.name}"
+            snapshot.write_bytes(original_bytes)
+            tmp = target.with_name(target.name + ".thoth.tmp")
+            tmp.write_text(new_full, encoding="utf-8")
+            tmp.replace(target)
+            try:
+                commit = self._commit(rel, f"Thoth: edit {rel}")
+            except Exception:
+                target.write_bytes(original_bytes)
+                raise
+        else:
+            if target.exists():
+                raise ProposalError(f"file already exists: {rel}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".thoth.tmp")
+            tmp.write_text(proposal["content"], encoding="utf-8")
+            tmp.replace(target)
+            try:
+                commit = self._commit(rel, f"Thoth: add {rel}")
+            except Exception:
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+                raise
+
+        proposal["status"] = "accepted"
+        proposal["commit"] = commit
+        proposal["accepted_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self._save(proposal)
+        try:
+            self.vault.update_file_index(rel)
+        except Exception:
+            pass
+        return proposal
+
+    def reject(self, proposal_id):
+        proposal = self.get(proposal_id)
+        if proposal.get("status") != "pending":
+            raise ProposalError(f"proposal is already {proposal.get('status')}")
+        proposal["status"] = "rejected"
+        proposal["rejected_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self._save(proposal)
+        return proposal

@@ -46,7 +46,7 @@ profile-specific tools.
   internal structure.
 - A one-way export process (owned by the private workspace) copies generic core modules, rewrites
   identifiers/paths, injects public seed content/docs, and runs a release audit.
-- Public source uses clean `thoth/` naming; the private build can keep its existing `pocket/`
+- Public source uses clean `thoth/` naming; the private build can keep its existing internal
   paths.
 - Android APK distribution is a separate later track and does not block the public desktop
   release.
@@ -543,8 +543,8 @@ the end of a working document, get proofreading help, and optionally append it u
   enforcement, vault indexing/search, library search/read, proposals (edit/new/move/delete/
   append), PDF build/templates/guardrails, voice adapters (mocked), manuscript editor flows,
   roleplay log export, release audit.
-- Real-build smoke tests on phone/Debian and desktop environments; PDF page/bbox checks for
-  generated docs.
+- Real-build smoke tests on desktop environments and the mobile edition; PDF page/bbox checks
+  for generated docs.
 - Browser QA for all panels/themes/V2/companions/reduced motion/no-external requests.
 - CI runs tests + release audit; manual checklist for OS setup scripts and optional dependency
   install/cancel paths.

@@ -1,0 +1,56 @@
+{
+  "host": "127.0.0.1",
+  "port": 8090,
+  "llama_url": "http://127.0.0.1:8080",
+  "vault": "~/ThothVault",
+  "profiles_dir": "~/ThothVault/00-system/profiles",
+  "models_dir": "~/ThothModels",
+  "logs_dir": "~/.thoth/logs",
+  "default_profile": "thoth",
+  "auto_load_model": true,
+  "model_control": "local",
+  "min_free_mem_mb": 700,
+  "llama_bin": "llama-server",
+  "models": {
+    "qwen35-4b-standard": {
+      "label": "Qwen3.5-4B (Standard)",
+      "file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "context": 16384,
+      "threads": 4,
+      "ubatch": 256,
+      "kv_type": "q4_0"
+    },
+    "qwen35-4b-creative": {
+      "label": "Qwen3.5-4B (Creative)",
+      "file": "Qwen3.5-4B-Uncensored-HauhauCS-Aggressive-Q4_K_M.gguf",
+      "context": 16384,
+      "threads": 4,
+      "ubatch": 256,
+      "kv_type": "q4_0"
+    }
+  },
+  "state_dir": "~/.thoth/state",
+  "index_path": "~/.cache/thoth-vault-index.db",
+  "index_exclude_dirs": [
+    "01-reference/tech/devdocs"
+  ],
+  "book_output_dir": "~/ThothVault/print",
+  "book_build_timeout": 320,
+  "git_dir": "~/.thoth/vault.git",
+  "library_dir": "~/ThothLibrary",
+  "embed_url": "http://127.0.0.1:8081",
+  "embed_model_file": "nomic-embed-text-v1.5.Q4_K_M.gguf",
+  "embed_model_alias": "nomic-embed-text-v1.5.Q4_K_M.gguf",
+  "embed_enabled": true,
+  "embed_dim": 768,
+  "embed_threads": 2,
+  "voice_enabled": true,
+  "whisper_bin": "whisper-cli",
+  "whisper_model": "~/ThothModels/ggml-base.en.bin",
+  "whisper_threads": 4,
+  "ffmpeg_bin": "ffmpeg",
+  "tts_bin": "piper",
+  "tts_stream": "MUSIC",
+  "tts_rate": 1.0,
+  "voice_max_bytes": 16000000
+}

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en" data-theme="thoth" data-theme-skin="thoth">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1B2E">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Thoth</title>
+  <script src="/theme-init.js"></script>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/fonts/fonts.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/themes.css">
+</head>
+<body>
+<svg class="svg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
+  <symbol id="icon-thoth-mark" viewBox="0 0 32 32">
+    <circle cx="16" cy="15" r="11.5" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.55"/>
+    <g fill="currentColor">
+      <ellipse cx="20" cy="21" rx="5.2" ry="3.4" transform="rotate(-12 20 21)"/>
+      <path d="M16.8 20.6c-.6-2.4-1.8-5-3.2-6.8l1.7-1.3c1.8 2 3.2 4.8 3.7 7.2z"/>
+      <circle cx="12.6" cy="12.3" r="1.9"/>
+      <path d="M11.4 11.5c-2.2.7-4.4 3-6 6.2 2.2-1.7 4.4-2.8 6.8-3.5z"/>
+      <path d="M19.6 24l-.3 3.4M22.2 23.9l.2 3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+    </g>
+  </symbol>
+  <symbol id="icon-themes" viewBox="0 0 24 24">
+    <path d="M19.4 14.2A8.5 8.5 0 0 1 9.8 4.6a8.5 8.5 0 1 0 9.6 9.6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+    <path d="M17.5 4.5v3M16 6h3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24">
+    <path d="M2.8 12s3.4-5.3 9.2-5.3S21.2 12 21.2 12s-3.4 5.3-9.2 5.3S2.8 12 2.8 12z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+    <circle cx="12" cy="12" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="M4.8 7.6C6.4 5.4 8.9 4.2 12 4.2c3.6 0 6.5 1.9 8.1 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M10.2 17.4c-.7 2 .2 3.5 1.8 4.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="icon-build" viewBox="0 0 24 24">
+    <rect x="5" y="4" width="14" height="16" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="M8.2 8.4h7.6M8.2 12h7.6M8.2 15.6h4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="icon-profiles" viewBox="0 0 24 24">
+    <rect x="3.4" y="4.2" width="17.2" height="15.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <circle cx="12" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.7"/>
+    <path d="M7.4 16.8c.5-2.2 2.2-3.4 4.6-3.4s4.1 1.2 4.6 3.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="icon-send" viewBox="0 0 24 24">
+    <path d="M20.4 3.6c-5 1-9.4 4.2-11.9 8.4l-3.2 5.7 5.7-3.2c4.2-2.5 7.4-6.9 8.4-11.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+    <path d="M3.8 20.2l6.2-6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="icon-voice" viewBox="0 0 24 24">
+    <path d="M20 4c-6 0-10 4-10 10v3l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M10.6 13.4H18c1.8-2.8 2-6 2-9.4-4 .2-7.8 1.6-9.4 9.4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M8 15.8c-2.2.5-3.7 1.8-4.4 3.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+  </symbol>
+</svg>
+<div id="app">
+  <header class="topbar" id="topbar">
+    <button id="brand" class="brand" type="button" title="Open themes" aria-label="Thoth — open themes" aria-haspopup="dialog" aria-expanded="false" aria-controls="themes-panel">
+      <svg class="brand-mark" aria-hidden="true"><use href="#icon-thoth-mark"></use></svg>
+      <span class="brand-word">Thoth</span>
+    </button>
+    <div class="status-wrap" id="status-wrap">
+      <button id="status-btn" class="status-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="status-popover" title="Model status">
+        <span id="status-dot" class="dot dot-idle"></span>
+        <span id="status-text" class="status-text">Checking…</span>
+        <span id="status-companion-slot" class="status-companion-slot" aria-hidden="true"></span>
+      </button>
+      <div id="status-popover" class="status-popover hidden" role="dialog" aria-label="Model status">
+        <div id="status-pop-model" class="status-pop-model">Model status</div>
+        <div id="status-pop-alias" class="status-pop-alias"></div>
+        <dl class="status-pop-list">
+          <div><dt>Context</dt><dd id="status-pop-ctx">—</dd></div>
+          <div><dt>Free memory</dt><dd id="status-pop-mem">—</dd></div>
+          <div><dt>Status</dt><dd id="status-pop-health">—</dd></div>
+        </dl>
+      </div>
+    </div>
+    <button id="search-btn" class="btn btn-ghost" type="button"><svg class="btn-icon" aria-hidden="true"><use href="#icon-search"></use></svg><span>Search</span></button>
+    <button id="build-btn" class="btn btn-ghost" type="button"><svg class="btn-icon" aria-hidden="true"><use href="#icon-build"></use></svg><span>Build</span></button>
+    <button id="profiles-btn" class="btn btn-ghost" type="button"><svg class="btn-icon" aria-hidden="true"><use href="#icon-profiles"></use></svg><span>Profiles</span></button>
+  </header>
+
+  <div class="workarea" id="workarea">
+    <section class="controls" id="controls">
+      <div class="field-inline profile-control">
+        <div class="profile-encoder-col">
+          <span class="profile-label">Profile</span>
+          <button type="button" id="profile-rotary" class="profile-rotary" aria-label="Next profile" title="Rotate to next profile"></button>
+        </div>
+        <div class="profile-display" id="profile-display">
+          <select id="profile-select" aria-label="Active profile"></select>
+          <div id="profile-drums" class="profile-drums" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div id="mode-toggle" class="mode-toggle" role="group" aria-label="Chat mode" data-mode="chat">
+        <button id="mode-chat" data-mode="chat" class="seg active" type="button">Conversation</button>
+        <button id="mode-phys" class="mode-phys" type="button" aria-label="Switch chat mode"><span class="mode-cover" aria-hidden="true"></span></button>
+        <button id="mode-oneshot" data-mode="one_shot" class="seg" type="button">One-shot</button>
+      </div>
+    </section>
+
+    <div id="instrument-strip" class="instrument-strip" aria-hidden="true">
+      <div id="inst-voice" class="inst-readout" data-state="off">
+        <span class="inst-label">VOX</span><span class="inst-led"></span><span id="inst-voice-value" class="inst-value">OFF</span>
+      </div>
+      <div id="inst-build" class="inst-readout" data-state="idle">
+        <span class="inst-label">BLD</span><span class="inst-led"></span><span id="inst-build-value" class="inst-value">STBY</span>
+      </div>
+    </div>
+
+    <div class="chat-frame" id="chat-frame">
+      <div class="mfd-frame" aria-hidden="true"></div>
+      <main id="chat" class="chat" aria-live="polite"></main>
+      <div id="companion" class="companion hidden" data-companion-state="idle" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <footer class="composer" id="composer">
+    <div id="banner" class="banner hidden" role="alert"></div>
+    <div id="voice-bar" class="voice-bar hidden" aria-live="polite">
+      <div class="voice-row">
+        <span id="voice-dot" class="voice-dot"></span>
+        <span id="voice-status" class="voice-status">Voice off</span>
+      </div>
+      <div class="voice-actions">
+        <button id="ptt-btn" class="btn btn-small ptt-btn" type="button">Hold to talk</button>
+        <span class="muted small">Fallback: hold while speaking, release to send. Headset mute works with the automatic loop.</span>
+      </div>
+    </div>
+    <div class="input-row">
+      <textarea id="input" rows="1" placeholder="Write something…" autocomplete="off" autocapitalize="sentences"></textarea>
+      <button id="send" class="btn btn-primary" type="button"><svg class="btn-icon" aria-hidden="true"><use href="#icon-send"></use></svg><span>Send</span></button>
+      <button id="stop" class="btn btn-danger hidden" type="button">Stop</button>
+    </div>
+    <div class="composer-meta">
+      <span id="mode-hint" class="muted"><span id="mode-hint-text"></span></span>
+      <div class="composer-meta-actions">
+        <div class="voice-switches" role="group" aria-label="Voice switches">
+          <button id="voice-btn" class="board-switch voice-btn" type="button" title="Toggle voice on/off" aria-pressed="false">
+            <span class="toggle-lever" aria-hidden="true"><span class="lever-handle"></span></span><span class="switch-led"></span><svg class="switch-icon" aria-hidden="true"><use href="#icon-voice"></use></svg><span class="switch-name">VOICE</span><span class="v2-off" aria-hidden="true">OFF</span><span id="voice-btn-state" class="switch-state">OFF</span><span class="v2-on" aria-hidden="true">ON</span>
+          </button>
+          <div id="voice-mode-switch" class="board-switch mode-switch" role="group" aria-label="Voice input mode" data-mode="ptt">
+            <button id="voice-mode-ptt" class="mode-pos active" type="button" aria-pressed="true" title="Push-to-talk mode: hold the button to speak">PTT</button>
+            <span class="toggle-lever" aria-hidden="true"><span class="lever-handle"></span></span>
+            <button id="voice-mode-auto" class="mode-pos" type="button" aria-pressed="false" title="Automatic mode: listens for speech and detects pauses">AUTO</button>
+          </div>
+        </div>
+        <button id="clear-btn" class="link-btn" type="button">Clear chat</button>
+      </div>
+    </div>
+  </footer>
+</div>
+
+<div id="themes-panel" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="themes-title">
+  <div class="panel-inner themes-inner">
+    <header class="panel-head">
+      <h2 id="themes-title">Themes</h2>
+      <button id="themes-close" class="btn btn-ghost" type="button">Done</button>
+    </header>
+    <div id="theme-tiles" class="theme-tiles"></div>
+    <div class="theme-options">
+      <h3 class="section-title">Companion</h3>
+      <label class="check"><input id="companion-toggle" type="checkbox" checked> Show companion</label>
+      <p class="muted small">Pick a companion for the active theme. High Speed V2 shares High Speed’s choice.</p>
+      <div id="companion-candidates" class="companion-candidates"></div>
+    </div>
+  </div>
+</div>
+
+<div id="profiles-panel" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="profiles-title">
+  <div class="panel-inner">
+    <header class="panel-head">
+      <h2 id="profiles-title">Profiles</h2>
+      <button id="panel-close" class="btn btn-ghost" type="button">Done</button>
+    </header>
+    <div id="panel-error" class="banner hidden" role="alert"></div>
+    <div class="profile-editor">
+      <label class="field">Editing
+        <select id="edit-profile-select"></select>
+      </label>
+      <div class="row">
+        <button id="new-profile" class="btn" type="button">New profile</button>
+        <button id="delete-profile" class="btn btn-danger-outline" type="button">Delete</button>
+      </div>
+      <label class="field">Name
+        <input id="pf-name" type="text" maxlength="80">
+      </label>
+      <label class="field">Description
+        <input id="pf-desc" type="text" maxlength="300">
+      </label>
+      <label class="field">Model
+        <select id="pf-model"></select>
+      </label>
+      <div class="row two">
+        <label class="field">Temperature
+          <input id="pf-temp" type="number" min="0" max="2" step="0.05" inputmode="decimal">
+        </label>
+        <label class="field">Top-p
+          <input id="pf-topp" type="number" min="0" max="1" step="0.05" inputmode="decimal">
+        </label>
+      </div>
+      <div class="row two">
+        <label class="field">Max tokens
+          <input id="pf-max" type="number" min="16" max="8192" step="1" inputmode="numeric">
+        </label>
+        <label class="field">Context
+          <input id="pf-ctx" type="number" min="1024" max="32768" step="1024" inputmode="numeric">
+        </label>
+      </div>
+      <label class="check"><input id="pf-think" type="checkbox"> Enable thinking (slow on CPU)</label>
+      <label class="field">System prompt / personality
+        <textarea id="pf-prompt" rows="10" placeholder="How should this profile behave?"></textarea>
+      </label>
+      <div class="row">
+        <button id="save-profile" class="btn btn-primary" type="button">Save profile</button>
+        <span id="pf-saved" class="muted"></span>
+      </div>
+      <p class="muted small">Profiles are Markdown files in <code>~/vault/00-system/profiles/</code>, also editable in Obsidian. Changes apply to the next message.</p>
+    </div>
+  </div>
+</div>
+
+<div id="search-panel" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="search-title">
+  <div class="panel-inner">
+    <header class="panel-head">
+      <h2 id="search-title">Vault Search</h2>
+      <button id="search-close" class="btn btn-ghost" type="button">Done</button>
+    </header>
+    <div id="search-error" class="banner hidden" role="alert"></div>
+    <div class="search-tabs" role="group" aria-label="Vault or library">
+      <button id="search-tab-search" class="seg active" type="button">Search</button>
+      <button id="search-tab-library" class="seg" type="button">Library docs</button>
+    </div>
+    <div id="search-pane">
+      <form id="search-form" class="search-form">
+        <input id="search-input" type="search" placeholder="Search vault + library…" autocomplete="off">
+        <button id="search-go" class="btn btn-primary" type="submit"><svg class="btn-icon" aria-hidden="true"><use href="#icon-search"></use></svg><span>Search</span></button>
+      </form>
+      <div class="index-row">
+        <span id="index-stats" class="muted">index…</span>
+        <button id="reindex-btn" class="btn" type="button">Reindex vault</button>
+      </div>
+      <div id="search-results" class="search-results"></div>
+    </div>
+    <div id="library-pane" class="hidden">
+      <div id="library-stats" class="muted"></div>
+      <div id="library-docs" class="search-results"></div>
+    </div>
+  </div>
+</div>
+
+<div id="build-panel" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="build-title">
+  <div class="panel-inner">
+    <header class="panel-head">
+      <h2 id="build-title">Build PDF</h2>
+      <button id="build-close" class="btn btn-ghost" type="button">Done</button>
+    </header>
+    <div id="build-error" class="banner hidden" role="alert"></div>
+    <p class="muted small">Pick a Markdown file from the vault. PDFs are saved to <code id="build-outdir">print</code>.</p>
+    <div class="build-template-row">
+      <label for="build-template">Template</label>
+      <select id="build-template" class="filter-input" aria-describedby="build-template-help">
+        <option value="rulebook">Rulebook</option>
+        <option value="general">General</option>
+      </select>
+    </div>
+    <p id="build-template-help" class="muted small build-template-help"></p>
+    <input id="build-filter" type="search" class="filter-input" placeholder="Filter files…" autocomplete="off">
+    <div id="build-files" class="build-files"></div>
+    <div class="build-actions">
+      <span id="build-selected" class="muted build-selected">No file selected</span>
+      <button id="build-go" class="btn btn-primary" type="button" disabled>Build PDF</button>
+    </div>
+    <div id="build-status" class="build-status hidden"></div>
+    <h3 class="section-title">Recent builds</h3>
+    <div id="build-recent" class="recent-builds"></div>
+  </div>
+</div>
+
+<div id="source-panel" class="panel hidden" role="dialog" aria-modal="true" aria-labelledby="source-title">
+  <div class="panel-inner source-inner">
+    <header class="panel-head">
+      <h2 id="source-title" class="source-title">Source</h2>
+      <button id="source-close" class="btn btn-ghost" type="button">Close</button>
+    </header>
+    <div id="source-meta" class="muted"></div>
+    <pre id="source-content" class="source-content"></pre>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
