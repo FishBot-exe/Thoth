@@ -32,13 +32,14 @@ from pathlib import Path
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 FRONT_KEYS = [
     "name", "description", "model", "temperature", "top_p",
-    "max_tokens", "context", "enable_thinking", "kind", "skills", "tools",
+    "max_tokens", "context", "enable_thinking", "kind", "planning", "skills", "tools",
 ]
 CARD_KEYS = [
     "role", "appearance", "background", "personality", "voice", "goals",
     "relationships", "boundaries", "scenario", "first_message", "example_dialogue",
     "pov", "tense", "tone", "content_rating", "prose_style", "agency_rules",
     "continuity_notes", "tags", "alternate_greetings", "creator_notes",
+    "archetype", "motifs", "writing_rules", "private_notes",
 ]
 CARD_LIST_KEYS = {"tags", "alternate_greetings"}
 DEFAULTS = {
@@ -51,6 +52,7 @@ DEFAULTS = {
     "context": 16384,
     "enable_thinking": False,
     "kind": "assistant",
+    "planning": False,
     "skills": [],
     "tools": None,
 }
@@ -212,6 +214,7 @@ def render_profile_text(profile):
             lines.append(f"{key}: {_render_scalar(data[key])}")
     kind = data.get("kind") or "assistant"
     lines.append(f"kind: {_render_scalar(kind)}")
+    lines.append(f"planning: {_render_scalar(bool(data.get('planning', False)))}")
     skills = data.get("skills")
     if skills:
         lines.append("skills: " + json.dumps(list(skills), ensure_ascii=False))
@@ -319,6 +322,10 @@ def validate_profile(profile, cfg, partial=False):
             val = str(val or "assistant").strip().lower()
             if val not in ("assistant", "character"):
                 raise ProfileError("kind must be assistant or character")
+        elif key == "planning":
+            if isinstance(val, str):
+                val = val.strip().lower() in ("true", "yes", "on", "1")
+            val = bool(val)
         out[key] = val
 
     out["skills"] = _clean_id_list(profile.get("skills"), "skills")
@@ -454,6 +461,7 @@ class ProfileStore:
                 "context": prof.get("context", 16384),
                 "enable_thinking": bool(prof.get("enable_thinking", False)),
                 "kind": prof.get("kind", "assistant"),
+                "planning": bool(prof.get("planning", False)),
                 "first_message": (prof.get("card") or {}).get("first_message", ""),
             })
         items.sort(key=lambda x: (0 if x["id"] == self.cfg.get("default_profile") else 1, x["name"].lower()))

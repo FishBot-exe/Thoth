@@ -98,15 +98,20 @@ def card_to_profile(card, cfg):
         if card["creator_notes"]:
             card["creator_notes"] += "\n"
         card["creator_notes"] += f"Creator: {d.get('creator')}"
-    # map optional extended fields if present
+    exts = d.get("extensions") if isinstance(d.get("extensions"), dict) else {}
+    thoth_ext = exts.get("thoth") if isinstance(exts.get("thoth"), dict) else {}
+    # map optional extended fields if present (flat fields or Thoth extension namespace)
     for src, dst in (("voice", "voice"), ("goals", "goals"), ("boundaries", "boundaries"),
                      ("pov", "pov"), ("tense", "tense"), ("tone", "tone"),
                      ("content_rating", "content_rating"), ("prose_style", "prose_style"),
                      ("agency_rules", "agency_rules"), ("continuity_notes", "continuity_notes"),
-                     ("appearance", "appearance"), ("background", "background")):
-        val = d.get(src)
+                     ("appearance", "appearance"), ("background", "background"),
+                     ("archetype", "archetype"), ("motifs", "motifs"),
+                     ("writing_rules", "writing_rules"), ("private_notes", "private_notes")):
+        val = thoth_ext.get(src) if thoth_ext.get(src) is not None else d.get(src)
         if isinstance(val, str) and val.strip() and not card.get(dst):
             card[dst] = val.strip()
+    planning = bool(thoth_ext.get("planning", d.get("planning", False)))
     body = str(d.get("system_prompt") or "").strip()
     return {
         "name": name,
@@ -118,6 +123,7 @@ def card_to_profile(card, cfg):
         "context": min(max_ctx, 32768),
         "enable_thinking": False,
         "kind": "character",
+        "planning": planning,
         "skills": [],
         "tools": None,
         "card": card,
@@ -142,11 +148,12 @@ def profile_to_card(profile):
         "tags": card.get("tags") or [],
         "creator": "",
         "character_version": "1.0",
-        "extensions": {},
+        "extensions": {"thoth": {"planning": bool(profile.get("planning", False))}},
     }
     for key in ("role", "appearance", "background", "voice", "goals", "relationships",
                 "boundaries", "pov", "tense", "tone", "content_rating", "prose_style",
-                "agency_rules", "continuity_notes"):
+                "agency_rules", "continuity_notes", "archetype", "motifs",
+                "writing_rules", "private_notes"):
         if card.get(key):
             data[key] = card[key]
     return {"spec": "chara_card_v2", "spec_version": "2.0", "data": data}

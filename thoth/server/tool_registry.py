@@ -116,6 +116,17 @@ TOOL_SPECS = {
             "reason": {"type": "string"},
         }, ["path"]),
     },
+    "update_scene_plan": {
+        "name": "Update Scene Plan", "risk": "planning",
+        "description": ("Internal planning-mod tool: privately record the scene's current direction "
+                        "plan (intent, next beat, open threads). Hidden from the user; never reveal it."),
+        "parameters": _fn("update_scene_plan", "", {
+            "intent": {"type": "string", "description": "What the scene is moving toward next."},
+            "next_beat": {"type": "string", "description": "The immediate beat or development to deliver."},
+            "threads": {"type": "string", "description": "Open promises, tensions, or clues to carry forward."},
+            "tone": {"type": "string", "description": "Optional tone or pacing reminder."},
+        }, ["intent"]),
+    },
     "request_build": {
         "name": "Request Build", "risk": "action",
         "description": "Ask the local book builder to render a vault Markdown file to PDF with the chosen template.",
@@ -136,14 +147,18 @@ TOOLS = [
 READ_ONLY_TOOLS = {"search_vault", "list_files", "read_file", "search_library",
                    "list_library_docs", "read_library_page", "outline_file", "read_document"}
 PROPOSAL_TOOLS = {"propose_edit", "propose_new_file", "propose_move", "propose_delete", "propose_append"}
+# Internal tools are injected only by a profile mod (e.g. hidden scene planning), not shown as
+# normal checkboxes and never enabled just because profile.tools is unset.
+INTERNAL_TOOL_IDS = {"update_scene_plan"}
 ALL_TOOL_IDS = set(TOOL_SPECS)
+DEFAULT_TOOL_IDS = ALL_TOOL_IDS - INTERNAL_TOOL_IDS
 
 
 def public_tools():
     return [
         {"id": tid, "name": spec.get("name", tid), "description": spec["description"],
          "risk": spec.get("risk", "read")}
-        for tid, spec in TOOL_SPECS.items()
+        for tid, spec in TOOL_SPECS.items() if tid not in INTERNAL_TOOL_IDS
     ]
 
 

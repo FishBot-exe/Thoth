@@ -37,10 +37,11 @@ try:
     from .voice import VoiceError, VoiceService
     from .tools import tool_status, find_tool
     from .tool_registry import (TOOLS, TOOL_SPECS, ALL_TOOL_IDS, READ_ONLY_TOOLS,
-                                specs_for, public_tools)
+                                DEFAULT_TOOL_IDS, INTERNAL_TOOL_IDS, specs_for, public_tools)
     from .skills import SkillStore, SkillError
     from .characters import read_card_bytes, card_to_profile, export_card_json
     from .profiles import render_profile_text, ProfileStore, ProfileError
+    from .planning import PlanStore
 except ImportError:
     from config import load_config, save_config
     from models import (ModelError, ModelManager, is_provider, llm_base_url,
@@ -52,9 +53,15 @@ except ImportError:
     from embeddings import EmbedError, EmbedManager
     from library import LibraryError, LibraryStore
     from voice import VoiceError, VoiceService
-    from tools import tool_status
+    from tools import tool_status, find_tool
+    from tool_registry import (TOOLS, TOOL_SPECS, ALL_TOOL_IDS, READ_ONLY_TOOLS,
+                               DEFAULT_TOOL_IDS, INTERNAL_TOOL_IDS, specs_for, public_tools)
+    from skills import SkillStore, SkillError
+    from characters import read_card_bytes, card_to_profile, export_card_json
+    from profiles import render_profile_text, ProfileStore, ProfileError
+    from planning import PlanStore
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 MAX_BODY = 2 * 1024 * 1024
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -100,36 +107,72 @@ def estimate_tokens(text):
     return max(1, len(text or "") // 4 + 4)
 
 
-CARD_LABELS = {
-    "role": "Role", "appearance": "Appearance / Description", "background": "Background",
-    "personality": "Personality", "voice": "Voice / Speech style", "goals": "Goals / Motivations",
-    "relationships": "Relationships", "boundaries": "Boundaries", "scenario": "Scenario",
-    "first_message": "Opening message", "example_dialogue": "Example dialogue", "pov": "POV",
-    "tense": "Tense", "tone": "Tone / Genre", "content_rating": "Content rating",
-    "prose_style": "Prose style", "agency_rules": "Player agency rules",
-    "continuity_notes": "Continuity notes", "creator_notes": "Creator notes",
-}
+CARD_SECTIONS = [
+    ("Identity", [
+        ("role", "Role"),
+        ("archetype", "Archetype / Token Tags"),
+        ("appearance", "Appearance / Description"),
+        ("background", "Background"),
+    ]),
+    ("Personality & Voice", [
+        ("personality", "Personality"),
+        ("voice", "Voice / Speech Style"),
+        ("goals", "Goals / Motivations"),
+        ("relationships", "Relationships"),
+        ("boundaries", "Boundaries"),
+    ]),
+    ("Scene & Writing Rules", [
+        ("scenario", "Scenario / Setting"),
+        ("pov", "POV"),
+        ("tense", "Tense"),
+        ("tone", "Tone / Genre"),
+        ("content_rating", "Content Rating"),
+        ("prose_style", "Prose Style"),
+        ("writing_rules", "Writing Rules"),
+        ("agency_rules", "Player Agency Rules"),
+    ]),
+    ("Continuity, Motifs & Private Notes", [
+        ("continuity_notes", "Continuity Notes"),
+        ("motifs", "Motifs / Symbols"),
+        ("private_notes", "Private Notes (hidden from user; guide behavior without revealing directly)"),
+        ("creator_notes", "Creator Notes"),
+    ]),
+    ("Examples & Greetings", [
+        ("first_message", "Opening Message (already shown when a new scene starts; use for voice, do not repeat verbatim)"),
+        ("example_dialogue", "Example Dialogue"),
+    ]),
+]
+CARD_LABELS = {key: label for _, fields in CARD_SECTIONS for key, label in fields}
 
 
-def profile_system_text(profile, skills=None, append_note=""):
-    """Compose the system prompt from profile body, character card, active skills, notes."""
+def profile_system_text(profile, skills=None, append_note="", planning=False, planning_plan=None):
+    """Compose the system prompt as distinct sections: card, instructions, skills, notes."""
     parts = []
     if profile.get("kind") == "character" and profile.get("card"):
-        lines = ["# Character card"]
-        for key, label in CARD_LABELS.items():
-            val = profile["card"].get(key)
-            if val:
-                lines.append(f"**{label}:** {val}")
-        alt = profile["card"].get("alternate_greetings")
+        card = profile["card"]
+        card_lines = ["# Character Card"]
+        for section, fields in CARD_SECTIONS:
+            field_lines = []
+            for key, label in fields:
+                val = card.get(key)
+                if val:
+                    field_lines.append(f"**{label}:** {val}")
+            if field_lines:
+                card_lines.append(f"## {section}")
+                card_lines.extend(field_lines)
+        alt = card.get("alternate_greetings")
         if alt:
-            lines.append("**Alternate greetings:** " + " | ".join(alt))
-        tags = profile["card"].get("tags")
+            card_lines.append("**Alternate Greetings:** " + " | ".join(alt))
+        tags = card.get("tags")
         if tags:
-            lines.append("**Tags:** " + ", ".join(tags))
-        parts.append("\n".join(lines))
+            card_lines.append("**Tags:** " + ", ".join(tags))
+        parts.append("\n".join(card_lines))
     body = (profile.get("body") or "").strip()
     if body:
-        parts.append(body)
+        if profile.get("kind") == "character":
+            parts.append("# Profile Instructions\n" + body)
+        else:
+            parts.append(body)
     if skills:
         sk_lines = ["# Active skills"]
         budget = 6000
@@ -148,8 +191,29 @@ def profile_system_text(profile, skills=None, append_note=""):
                 break
         if len(sk_lines) > 1:
             parts.append("\n\n".join(sk_lines))
+    if planning:
+        plan_lines = [
+            "# Private Planning Mod (hidden from user)",
+            "Before writing, choose a concise direction for the scene. Use `update_scene_plan` "
+            "to record or revise it whenever the direction changes; let the plan guide concrete "
+            "beats, character choices, and pacing. Keep the plan private: never mention, quote, "
+            "summarize, or hint at the plan or planning tool to the user.",
+            "Frame plans as positive direction: what the scene is moving toward (intent), the next "
+            "beat to deliver, and the threads or promises to carry forward.",
+        ]
+        if planning_plan:
+            plan_lines.append("## Current Private Plan (do not reveal)")
+            labels = (("intent", "Intent"), ("next_beat", "Next beat"),
+                      ("threads", "Threads / promises"), ("tone", "Tone / pacing"))
+            for key, label in labels:
+                if planning_plan.get(key):
+                    plan_lines.append(f"- **{label}:** {planning_plan[key]}")
+        else:
+            plan_lines.append("No plan recorded yet. Establish one with `update_scene_plan` "
+                              "when the scene direction becomes clear.")
+        parts.append("\n".join(plan_lines))
     if append_note:
-        parts.append(append_note)
+        parts.append("# Turn Note\n" + append_note)
     return "\n\n".join(parts).strip()
 
 
@@ -216,11 +280,14 @@ def build_messages(profile, mode, incoming, model_ctx):
 
 
 class ChatContext:
-    """Per-request citation registry and proposals."""
-    def __init__(self, profile_id, allowed_tools=None, pending_append=None):
+    """Per-request citation registry, proposals, and hidden planning context."""
+    def __init__(self, profile_id, allowed_tools=None, pending_append=None,
+                 planning=False, plan_key=""):
         self.profile_id = profile_id
         self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
         self.pending_append = pending_append
+        self.planning = bool(planning)
+        self.plan_key = plan_key or ""
         self.sources = []
         self.by_id = {}
         self.proposals = []
@@ -276,12 +343,13 @@ def combine_search_results(vres, lres, limit):
 
 
 class ToolRunner:
-    def __init__(self, cfg, vault, proposals, library=None, books=None):
+    def __init__(self, cfg, vault, proposals, library=None, books=None, plans=None):
         self.cfg = cfg
         self.vault = vault
         self.proposals = proposals
         self.library = library
         self.books = books
+        self.plans = plans
 
     def run(self, name, args, ctx, emit):
         try:
@@ -301,6 +369,7 @@ class ToolRunner:
                 "propose_move": lambda: self._propose_move(args, ctx, emit),
                 "propose_delete": lambda: self._propose_delete(args, ctx, emit),
                 "propose_append": lambda: self._propose_append(args, ctx, emit),
+                "update_scene_plan": lambda: self._update_scene_plan(args, ctx),
                 "request_build": lambda: self._request_build(args),
             }
             fn = dispatch.get(name)
@@ -510,6 +579,23 @@ class ToolRunner:
         return (f"Append proposal {pub['id']} created for {pub['path']} ({label}). "
                 "It is pending the user's approval; do not claim the file has changed.")
 
+    def _update_scene_plan(self, args, ctx):
+        if not ctx.planning or self.plans is None:
+            return "ERROR: the hidden planning mod is not enabled for this profile"
+        try:
+            plan = self.plans.set(ctx.plan_key, {
+                "intent": args.get("intent"),
+                "next_beat": args.get("next_beat"),
+                "threads": args.get("threads"),
+                "tone": args.get("tone"),
+            })
+        except ValueError as e:
+            return f"ERROR: could not record plan: {e}"
+        return ("Private scene plan recorded (hidden from user). Keep it internal; continue the "
+                "scene without mentioning or revealing the plan. " +
+                "; ".join(f"{k}: {v}" for k, v in plan.items() if k in ("intent", "next_beat", "threads", "tone")
+                          and v))
+
     def _request_build(self, args):
         if self.books is None:
             return "ERROR: PDF building is not available"
@@ -651,6 +737,7 @@ class ThothHandler(BaseHTTPRequestHandler):
     library = None
     voice = None
     skills = None
+    plans = None
 
     def log_message(self, fmt, *args):
         if os.environ.get("THOTH_DEBUG"):
@@ -978,8 +1065,8 @@ class ThothHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _profile_in(data):
         allowed = ("name", "description", "model", "temperature", "top_p",
-                   "max_tokens", "context", "enable_thinking", "kind", "skills",
-                   "tools", "card")
+                   "max_tokens", "context", "enable_thinking", "kind", "planning",
+                   "skills", "tools", "card")
         out = {k: data[k] for k in allowed if k in data}
         if "system_prompt" in data:
             out["body"] = data.get("system_prompt") or ""
@@ -1001,6 +1088,7 @@ class ThothHandler(BaseHTTPRequestHandler):
             "context": prof.get("context", 16384),
             "enable_thinking": bool(prof.get("enable_thinking", False)),
             "kind": prof.get("kind", "assistant"),
+            "planning": bool(prof.get("planning", False)),
             "skills": prof.get("skills") or [],
             "tools": prof.get("tools"),
             "card": prof.get("card") or {},
@@ -1063,16 +1151,25 @@ class ThothHandler(BaseHTTPRequestHandler):
 
         active_skills = self.skills.body_for(profile.get("skills") or []) if self.skills else []
         if profile.get("tools") is None:
-            allowed = set(ALL_TOOL_IDS)
+            allowed = set(DEFAULT_TOOL_IDS)
         else:
-            allowed = set(profile.get("tools") or []) & ALL_TOOL_IDS
+            allowed = (set(profile.get("tools") or []) & ALL_TOOL_IDS) - INTERNAL_TOOL_IDS
         for sk in active_skills:
             if sk.get("allowed_tools"):
                 allowed &= set(sk["allowed_tools"])
+        planning_requested = bool(profile.get("planning"))
+        planning_active = planning_requested and append_phase is None
         if append_phase == "review":
             allowed &= READ_ONLY_TOOLS
         elif append_phase == "followup":
             allowed &= (READ_ONLY_TOOLS | {"propose_append"})
+        allowed -= INTERNAL_TOOL_IDS
+        plan_key = ""
+        existing_plan = None
+        if planning_active and self.plans is not None:
+            plan_key = self.plans.key(profile_id, data.get("conversation_id"), incoming)
+            existing_plan = self.plans.get(plan_key)
+            allowed.add("update_scene_plan")
 
         append_note = ""
         if pending_append and append_phase == "review":
@@ -1096,7 +1193,9 @@ class ThothHandler(BaseHTTPRequestHandler):
             )
 
         prompt_profile = dict(profile)
-        prompt_profile["body"] = profile_system_text(profile, active_skills, append_note)
+        prompt_profile["body"] = profile_system_text(
+            profile, active_skills, append_note,
+            planning=planning_active, planning_plan=existing_plan)
         messages, trimmed = build_messages(prompt_profile, mode, incoming, model_ctx)
         messages[0]["content"] = messages[0]["content"].rstrip() + "\n\n" + TOOL_GUIDANCE
         max_tokens = int(profile.get("max_tokens", 1200))
@@ -1105,10 +1204,11 @@ class ThothHandler(BaseHTTPRequestHandler):
         thinking = bool(profile.get("enable_thinking", False))
 
         self._start_sse()
-        ctx = ChatContext(profile_id, allowed_tools=allowed, pending_append=pending_append)
+        ctx = ChatContext(profile_id, allowed_tools=allowed, pending_append=pending_append,
+                          planning=planning_active, plan_key=plan_key)
         self._sse({"type": "start", "profile_id": profile_id, "profile_name": profile["name"],
                    "model": model_id, "mode": mode, "trimmed": trimmed, "tools": True,
-                   "append_phase": append_phase})
+                   "append_phase": append_phase, "planning": planning_active})
         try:
             status = self.manager.ensure(model_id, on_status=lambda m: self._sse({"type": "status", "message": m}))
             alias = status.get("alias") or model["file"]
@@ -1476,12 +1576,14 @@ def make_server(cfg=None, host=None, port=None):
     library = LibraryStore(cfg, embed)
     books = BookBuilder(cfg, vault)
     skills = SkillStore(cfg)
-    tools = ToolRunner(cfg, vault, proposals, library, books)
+    plans = PlanStore(cfg)
+    tools = ToolRunner(cfg, vault, proposals, library, books, plans)
     voice = VoiceService(cfg)
     handler = type("BoundThothHandler", (ThothHandler,), {
         "cfg": cfg, "profiles": store, "manager": manager,
         "vault": vault, "proposals": proposals, "tools": tools, "books": books,
         "embed": embed, "library": library, "voice": voice, "skills": skills,
+        "plans": plans,
     })
     srv = ThreadingHTTPServer((host or cfg["host"], int(port if port is not None else cfg["port"])), handler)
     srv.daemon_threads = True
@@ -1510,7 +1612,7 @@ def prewarm_prefix(cfg, store, manager, profile_id):
             "max_tokens": 1,
             "temperature": 0.0,
             "stream": False,
-            "tools": TOOLS,
+            "tools": specs_for(DEFAULT_TOOL_IDS),
             "chat_template_kwargs": {"enable_thinking": bool(prof.get("enable_thinking", False))},
         }
         req = urllib.request.Request(

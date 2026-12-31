@@ -20,6 +20,7 @@ thoth/
 │  ├─ skills.py        Agent Skills SKILL.md registry, validation, folder/zip/git import
 │  ├─ tool_registry.py built-in tool specs, risk metadata, allowlist helpers
 │  ├─ characters.py    common character-card JSON/PNG import + JSON export
+│  ├─ planning.py      hidden per-conversation scene plans (state_dir/plans, never in vault)
 │  ├─ vault.py         safe vault paths, FTS5 index, search/read tools
 │  ├─ proposals.py     approval-only edit/new/append/move/delete + private vault git
 │  ├─ book.py          Build PDF orchestration + template catalog
@@ -56,8 +57,9 @@ first-run setup wizard and includes `skills_dir` (default `<vault>/00-system/ski
 - `POST /api/chat/export` — manual Save log (`sessions/YYYY-MM-DD-<profile>-<slug>.md`)
 - `POST /api/model/ensure`
 - `POST /api/chat` (SSE: `start`, `status`, `reasoning`, `delta`, `proposal`, `done`, `error`);
-  optional `append_target` (first manuscript review turn) or `pending_append`
-  (`{target, original_text}`) for the edit/as-is/cancel follow-up
+  optional `append_target` (first manuscript review turn), `pending_append`
+  (`{target, original_text}`) for the edit/as-is/cancel follow-up, and `conversation_id` for
+  hidden planning continuity (the UI generates/persists ids and resets them on Clear)
 - `POST /api/reindex`, `GET /api/search`, `GET /api/vault/read`, `GET /api/vault/markdown`
 - `GET /api/library/docs`, `GET /api/library/read`
 - `GET /api/book/files`, `GET /api/book/recent`, `POST /api/book/build`,

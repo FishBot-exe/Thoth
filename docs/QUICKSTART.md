@@ -13,9 +13,10 @@
 3. Start the app with `./bin/thoth run` (or `bin\thoth.cmd run`) and open the browser UI.
 4. Check everything with `./bin/thoth healthcheck`.
 5. In the app, open **Profiles** to pick skills/tools, edit an assistant or character-card
-   profile, import character JSON/PNG cards, or import a `SKILL.md` folder/zip/Git URL. Use
-   **Append to document** in the composer for the Manuscript Editor flow, and **Save log** to
-   write a conversation to `sessions/` in the vault.
+   profile (including **Hidden scene planning** for a private direction plan in roleplay), import
+   character JSON/PNG cards, or import a `SKILL.md` folder/zip/Git URL. Use **Append to document**
+   in the composer for the Manuscript Editor flow, and **Save log** to write a conversation to
+   `sessions/` in the vault.
 
 Full guides: `SETUP-LINUX.md`, `SETUP-MACOS.md`, `SETUP-WINDOWS.md`, `MODELS.md`,
 `PROVIDERS.md`, `SKILLS.md`, `DEV.md`.

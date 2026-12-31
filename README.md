@@ -35,8 +35,8 @@ required cloud services.
 - Offline PDF builds with **Rulebook** and **General** templates and page-layout guardrails.
 - Voice mode with local speech-to-text and text-to-speech adapters.
 - Agent Skills-compatible `SKILL.md` packs, profile-selected tools, dual assistant/character-card
-  profiles, Roleplay & Scene workflow, one-click conversation log export, and a Manuscript Editor
-  append-to-document flow.
+  profiles, Roleplay & Scene workflow with an optional hidden scene-planning mod, one-click
+  conversation log export, and a Manuscript Editor append-to-document flow.
 - Four local themes, bundled fonts, pixel companions, and zero external web requests.
 - Optional reference-library pipeline (no prebundled library data).
 

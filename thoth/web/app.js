@@ -102,6 +102,7 @@
     tools: [],
     modelSlots: {},
     modelSlotsLoaded: false,
+    conversationIds: { chat: null, one_shot: null },
     pendingAppend: null,
     markdownFiles: [],
     appendTarget: "",
@@ -173,6 +174,7 @@
     pfMax: $("pf-max"),
     pfCtx: $("pf-ctx"),
     pfThink: $("pf-think"),
+    pfPlanning: $("pf-planning"),
     pfPrompt: $("pf-prompt"),
     pfKind: $("pf-kind"),
     pfCardFields: $("pf-card-fields"),
@@ -311,6 +313,13 @@
         }
       }
       state.appendTarget = localStorage.getItem("thoth.appendTarget") || "";
+      const cidRaw = localStorage.getItem("thoth.conversationIds");
+      if (cidRaw) {
+        const cids = JSON.parse(cidRaw);
+        for (const key of ["chat", "one_shot"]) {
+          if (cids && typeof cids[key] === "string" && cids[key]) state.conversationIds[key] = cids[key];
+        }
+      }
     } catch (_) { /* theme prefs unavailable: use defaults */ }
     for (const key of ["chat", "one_shot"]) {
       for (const m of state.histories[key]) {
@@ -325,6 +334,7 @@
     try {
       localStorage.setItem(LS.mode, state.mode);
       if (state.profileId) localStorage.setItem(LS.profile, state.profileId);
+      localStorage.setItem("thoth.conversationIds", JSON.stringify(state.conversationIds));
       const trimmed = {};
       for (const key of ["chat", "one_shot"]) {
         let list = state.histories[key].slice();
@@ -350,6 +360,15 @@
   function nextId() {
     state.seq += 1;
     return "m" + state.seq;
+  }
+
+  function newConversationId() {
+    try {
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        return window.crypto.randomUUID();
+      }
+    } catch (_) { /* fall through */ }
+    return "c-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   }
 
   // ---- themes, companion preferences & status popover --------------------
@@ -1344,6 +1363,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           profile_id: state.profileId, mode: state.mode, messages: apiMessages,
+          conversation_id: state.conversationIds[state.mode] || null,
           ...appendPayload,
         }),
         signal: controller.signal,
@@ -1481,6 +1501,7 @@
     if (currentHistory().length && !confirm("Clear this conversation?")) return;
     state.histories[state.mode] = [];
     state.pendingAppend = null;
+    state.conversationIds[state.mode] = newConversationId();
     syncAppendUI();
     saveStore();
     renderChat();
@@ -2410,6 +2431,7 @@
     "relationships", "boundaries", "scenario", "first_message", "example_dialogue",
     "pov", "tense", "tone", "content_rating", "prose_style", "agency_rules",
     "continuity_notes", "tags", "alternate_greetings", "creator_notes",
+    "archetype", "motifs", "writing_rules", "private_notes",
   ];
   const CARD_LIST_FIELDS = new Set(["tags", "alternate_greetings"]);
 
@@ -2551,6 +2573,7 @@
     els.pfMax.value = p.max_tokens != null ? p.max_tokens : 1200;
     els.pfCtx.value = p.context != null ? p.context : 16384;
     els.pfThink.checked = Boolean(p.enable_thinking);
+    els.pfPlanning.checked = Boolean(p.planning);
     els.pfPrompt.value = p.system_prompt || "";
     els.pfKind.value = p.kind === "character" ? "character" : "assistant";
     const card = p.card || {};
@@ -2577,7 +2600,7 @@
     fillForm({
       name: "New profile", description: "", model: models[0] ? models[0].id : "",
       temperature: 0.7, top_p: 0.9, max_tokens: 1200, context: 16384,
-      enable_thinking: false, system_prompt: "", kind: "assistant",
+      enable_thinking: false, planning: false, system_prompt: "", kind: "assistant",
       skills: [], tools: null, card: {},
     });
     els.editProfileSelect.value = "";
@@ -2651,6 +2674,7 @@
       max_tokens: Number(els.pfMax.value),
       context: Number(els.pfCtx.value),
       enable_thinking: els.pfThink.checked,
+      planning: els.pfPlanning.checked,
       system_prompt: els.pfPrompt.value,
       kind: els.pfKind.value,
       skills: selectedSkillIds(),
@@ -3028,6 +3052,9 @@
 
   async function init() {
     loadStore();
+    for (const key of ["chat", "one_shot"]) {
+      if (!state.conversationIds[key]) state.conversationIds[key] = newConversationId();
+    }
     applyTheme(state.theme, { persist: false });
     els.companionToggle.checked = state.showCompanion;
     try {

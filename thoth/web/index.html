@@ -243,7 +243,19 @@
           <textarea id="pf-card-first_message" rows="3" placeholder="First message shown when a new scene starts."></textarea>
         </label>
         <label class="field">Example dialogue
-          <textarea id="pf-card-example_dialogue" rows="3" placeholder="Optional {{user}} / {{char}} examples."></textarea>
+          <textarea id="pf-card-example_dialogue" rows="3" placeholder="Optional short {{user}} / {{char}} examples (voice samples, not a script)."></textarea>
+        </label>
+        <label class="field">Archetype / token tags
+          <input id="pf-card-archetype" type="text" placeholder="e.g., INTJ · Enneagram 5w4 · reluctant cartographer · dry wit">
+        </label>
+        <label class="field">Motifs / symbols
+          <input id="pf-card-motifs" type="text" placeholder="Recurring images, objects, themes (e.g., lanterns, maps, locks)">
+        </label>
+        <label class="field">Writing rules (positive, directive)
+          <textarea id="pf-card-writing_rules" rows="3" placeholder="Keep the camera close. Leave the user's character's choices to the user. End on an opening beat."></textarea>
+        </label>
+        <label class="field">Private notes / hidden truths (never revealed directly)
+          <textarea id="pf-card-private_notes" rows="3" placeholder="Arc direction, secrets, or GM-facing truths the character knows but does not announce."></textarea>
         </label>
         <div class="row two">
           <label class="field">POV
@@ -300,6 +312,7 @@
         </label>
       </div>
       <label class="check"><input id="pf-think" type="checkbox"> Enable thinking (slow on CPU)</label>
+      <label class="check"><input id="pf-planning" type="checkbox"> Hidden scene planning (private direction plans for roleplay; never shown in chat)</label>
       <label class="field">System prompt / additional instructions
         <textarea id="pf-prompt" rows="8" placeholder="How should this profile behave?"></textarea>
       </label>

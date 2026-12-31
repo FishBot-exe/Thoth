@@ -109,8 +109,17 @@ class FakeHandler(BaseHTTPRequestHandler):
                 return content_reply("Tool failed: " + tool_text[:120])
             if "proposal p-" in tool_text:
                 return content_reply("Proposal created for your review.")
+            if "Private scene plan recorded" in tool_text:
+                return content_reply("The storm surges against the shutters.")
             return content_reply("Tool result received.")
 
+        if last_user == "PLAN_NEXT":
+            return tool_call_reply("update_scene_plan", {
+                "intent": "Escalate the storm",
+                "next_beat": "The lantern gutters",
+                "threads": "Who stole the key",
+                "tone": "tense",
+            })
         if last_user == "TRY_WRITE":
             return tool_call_reply("propose_edit", {
                 "path": "draft.md", "old_text": "Existing paragraph.", "new_text": "Changed."})
@@ -138,7 +147,7 @@ class Phase2UnitTests(unittest.TestCase):
         ids = {s["id"] for s in items}
         for expected in ("research-citations", "copy-editing", "worldbuilding-rules",
                          "document-pdf-formatting", "game-script-review", "roleplay-scene",
-                         "manuscript-editor"):
+                         "manuscript-editor", "character-card-design"):
             self.assertIn(expected, ids)
         for s in items:
             self.assertTrue(s["description"])
@@ -209,7 +218,12 @@ class Phase2UnitTests(unittest.TestCase):
             "data": {"name": "Aria", "description": "A cartographer", "personality": "Curious",
                      "scenario": "A ruined observatory", "first_mes": "Hello, traveler.",
                      "mes_example": "{{user}}: Hi\n{{char}}: Welcome.", "tags": ["fantasy"],
-                     "creator": "Tester", "alternate_greetings": ["Another opening."]},
+                     "creator": "Tester", "alternate_greetings": ["Another opening."],
+                     "archetype": "INTJ · 5w4 · reluctant cartographer",
+                     "motifs": "compasses, locked doors",
+                     "writing_rules": "Keep the camera close; leave choices to the user.",
+                     "private_notes": "The map is a forgery.",
+                     "extensions": {"thoth": {"planning": True}}},
         }
         png = make_png_with_card(card)
         parsed = read_card_bytes("aria.png", png)
@@ -222,12 +236,19 @@ class Phase2UnitTests(unittest.TestCase):
         self.assertEqual(prof["card"]["first_message"], "Hello, traveler.")
         self.assertEqual(prof["card"]["example_dialogue"], "{{user}}: Hi\n{{char}}: Welcome.")
         self.assertEqual(prof["card"]["tags"], ["fantasy"])
+        self.assertEqual(prof["card"]["archetype"], "INTJ · 5w4 · reluctant cartographer")
+        self.assertEqual(prof["card"]["motifs"], "compasses, locked doors")
+        self.assertIn("camera close", prof["card"]["writing_rules"])
+        self.assertEqual(prof["card"]["private_notes"], "The map is a forgery.")
+        self.assertTrue(prof["planning"])
         # round-trip via JSON export
         out = json.loads(export_card_json({**prof, "body": "Stay in character."}))
         self.assertEqual(out["spec"], "chara_card_v2")
         self.assertEqual(out["data"]["name"], "Aria")
         self.assertEqual(out["data"]["first_mes"], "Hello, traveler.")
         self.assertEqual(out["data"]["system_prompt"], "Stay in character.")
+        self.assertEqual(out["data"]["archetype"], "INTJ · 5w4 · reluctant cartographer")
+        self.assertTrue(out["data"]["extensions"]["thoth"]["planning"])
         # direct JSON (no data wrapper) also works
         prof2 = card_to_profile(json.loads(json.dumps({"name": "Solo", "first_mes": "Hi"})), cfg)
         self.assertEqual(prof2["name"], "Solo")
@@ -249,8 +270,14 @@ class Phase2UnitTests(unittest.TestCase):
         self.assertGreaterEqual(rp["context"], 16384)
         self.assertIn("roleplay-scene", rp["skills"])
         self.assertNotIn("propose_edit", rp["tools"])
+        self.assertTrue(rp["planning"])
         self.assertTrue(rp["card"]["first_message"])
         self.assertTrue(rp["card"]["agency_rules"])
+        self.assertTrue(rp["card"]["writing_rules"])
+        self.assertTrue(rp["card"]["private_notes"])
+        self.assertTrue(rp["card"]["archetype"])
+        self.assertTrue(rp["card"]["motifs"])
+        self.assertIn("Leave", rp["card"]["agency_rules"])
 
 
 class Phase2ApiTests(unittest.TestCase):
@@ -446,6 +473,135 @@ class Phase2ApiTests(unittest.TestCase):
         self.assertEqual({t["function"]["name"] for t in sent["tools"]}, {"read_file"})
         self.assertIn("SKILL BODY MARKER", sent["messages"][0]["content"])
         self.assertIn("Active skills", sent["messages"][0]["content"])
+
+    def test_character_card_prompt_sections_and_new_fields(self):
+        prof = self.make_profile(
+            name="Section Probe", model="fake", context=2048, kind="character",
+            system_prompt="PROFILE BODY MARKER",
+            planning=False,
+            card={
+                "role": "A watchful archivist",
+                "archetype": "INTJ · Enneagram 5w4 · reluctant cartographer",
+                "appearance": "Ink-stained cuffs",
+                "personality": "Warm, wry, watchful",
+                "voice": "Measured, dry humor",
+                "goals": "Protect the archive",
+                "boundaries": "Fade or redirect at the agreed rating",
+                "scenario": "A locked reading room",
+                "writing_rules": "Keep the camera close and end on an opening beat.",
+                "agency_rules": "Leave the user's character's choices to the user.",
+                "continuity_notes": "Track the brass key",
+                "motifs": "Lanterns and locked doors",
+                "private_notes": "SECRET TWIST: the archivist wrote the forged map.",
+                "first_message": "Welcome to the reading room.",
+                "example_dialogue": "{{user}}: Hello.\n{{char}}: Mind the ink.",
+                "tags": ["archive"],
+            })
+        st, got = self.json_req("GET", f"/api/profiles/{prof['id']}")
+        self.assertEqual(st, 200)
+        self.assertEqual(got["planning"], False)
+        self.assertIn("SECRET TWIST", got["card"]["private_notes"])
+        self.stream_chat({
+            "profile_id": prof["id"], "mode": "one_shot",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+        _, sent = FakeHandler.requests[-1]
+        sys_text = sent["messages"][0]["content"]
+        for marker in ("# Character Card", "## Identity", "## Personality & Voice",
+                       "## Scene & Writing Rules", "## Continuity, Motifs & Private Notes",
+                       "## Examples & Greetings", "Archetype / Token Tags",
+                       "SECRET TWIST", "Writing Rules", "PROFILE BODY MARKER",
+                       "# Profile Instructions"):
+            self.assertIn(marker, sys_text, marker)
+        self.assertLess(sys_text.index("# Character Card"), sys_text.index("PROFILE BODY MARKER"))
+        self.assertLess(sys_text.index("PROFILE BODY MARKER"), sys_text.index("# Active skills")
+                        if "# Active skills" in sys_text else len(sys_text))
+        self.assertNotIn("Private Planning Mod", sys_text)
+        self.assertNotIn("update_scene_plan", {t["function"]["name"] for t in sent["tools"]})
+        # planning setting round-trips through create/update/list
+        st, upd = self.json_req("PUT", f"/api/profiles/{prof['id']}", {"planning": True})
+        self.assertEqual(st, 200)
+        self.assertTrue(upd["planning"])
+        st, listed = self.json_req("GET", "/api/profiles")
+        row = next(p for p in listed["profiles"] if p["id"] == prof["id"])
+        self.assertTrue(row["planning"])
+
+    def test_hidden_planning_mod_tools_prompt_and_persistence(self):
+        # Disabled (default): internal planning tool is never offered, even if listed in tools.
+        self.make_profile(name="No Plan Probe", model="fake", context=2048,
+                          planning=False, tools=["search_vault", "update_scene_plan"])
+        self.stream_chat({
+            "profile_id": "no-plan-probe", "mode": "chat", "conversation_id": "conv-none",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+        _, sent = FakeHandler.requests[-1]
+        self.assertEqual({t["function"]["name"] for t in sent["tools"]}, {"search_vault"})
+        self.assertNotIn("Private Planning Mod", sent["messages"][0]["content"])
+        events = self.stream_chat({
+            "profile_id": "no-plan-probe", "mode": "chat", "conversation_id": "conv-none",
+            "messages": [{"role": "user", "content": "PLAN_NEXT"}],
+        })
+        # Fake still attempts the internal tool; server refuses because the mod is off.
+        self.assertFalse(any(e["type"] == "delta" and "storm surges" in e.get("content", "")
+                             for e in events))
+        _, sent = FakeHandler.requests[-1]
+        self.assertIn("not enabled", sent["messages"][-1]["content"])
+        self.assertFalse(any((self.proposals.state_dir / "plans").glob("*.json")))
+
+        # Enabled: internal tool added after skill allowlist restriction; plan hidden from output.
+        self.make_profile(name="Plan Probe", model="fake", context=2048,
+                          planning=True, tools=["search_vault"],
+                          skills=["roleplay-scene"], system_prompt="Scene partner.")
+        events = self.stream_chat({
+            "profile_id": "plan-probe", "mode": "chat", "conversation_id": "conv-plan-1",
+            "messages": [{"role": "user", "content": "PLAN_NEXT"}],
+        })
+        starts = [e for e in events if e["type"] == "start"]
+        self.assertTrue(starts and starts[-1]["planning"] is True)
+        deltas = "".join(e.get("content", "") for e in events if e["type"] == "delta")
+        self.assertIn("storm surges", deltas)
+        self.assertNotIn("Escalate the storm", deltas)
+        self.assertNotIn("Who stole the key", deltas)
+        self.assertFalse(any(e["type"] in ("plan", "planning") for e in events))
+        _, sent = FakeHandler.requests[-1]
+        tool_names = {t["function"]["name"] for t in sent["tools"]}
+        self.assertIn("update_scene_plan", tool_names)
+        self.assertIn("search_vault", tool_names)
+        sys_text = sent["messages"][0]["content"]
+        self.assertIn("# Private Planning Mod (hidden from user)", sys_text)
+        self.assertIn("update_scene_plan", sys_text)
+        self.assertIn("never mention", sys_text.lower())
+        # The tool result confirmed hidden storage, not visible prose.
+        self.assertTrue(any(m.get("role") == "tool" and "Private scene plan recorded" in m.get("content", "")
+                            for m in sent["messages"]))
+        plan_files = list((self.proposals.state_dir / "plans").glob("*.json"))
+        self.assertEqual(len(plan_files), 1)
+        self.assertFalse(any(self.vault.rglob("*.json")))
+
+        # Same conversation id injects the stored plan on the next turn.
+        events = self.stream_chat({
+            "profile_id": "plan-probe", "mode": "chat", "conversation_id": "conv-plan-1",
+            "messages": [
+                {"role": "user", "content": "PLAN_NEXT"},
+                {"role": "assistant", "content": "The storm surges against the shutters."},
+                {"role": "user", "content": "What now?"},
+            ],
+        })
+        _, sent = FakeHandler.requests[-1]
+        sys_text = sent["messages"][0]["content"]
+        self.assertIn("## Current Private Plan (do not reveal)", sys_text)
+        self.assertIn("Escalate the storm", sys_text)
+        self.assertIn("The lantern gutters", sys_text)
+        self.assertIn("Who stole the key", sys_text)
+        # A different conversation id starts clean.
+        self.stream_chat({
+            "profile_id": "plan-probe", "mode": "chat", "conversation_id": "conv-plan-2",
+            "messages": [{"role": "user", "content": "hello"}],
+        })
+        _, sent = FakeHandler.requests[-1]
+        sys_text = sent["messages"][0]["content"]
+        self.assertNotIn("Escalate the storm", sys_text)
+        self.assertIn("No plan recorded yet", sys_text)
 
     def test_character_import_api_json_and_png_and_export(self):
         card = {
