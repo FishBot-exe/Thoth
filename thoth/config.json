@@ -52,5 +52,22 @@
   "tts_bin": "piper",
   "tts_stream": "MUSIC",
   "tts_rate": 1.0,
-  "voice_max_bytes": 16000000
+  "voice_max_bytes": 16000000,
+  "model_slots": {
+    "default": "qwen35-4b-standard",
+    "compact": "qwen35-4b-standard"
+  },
+  "provider": {
+    "base_url": "",
+    "model": "",
+    "api_key": "",
+    "context": 16384,
+    "warn_on_vault_send": true
+  },
+  "tools_dir": "~/.local/share/thoth/tools",
+  "cache_dir": "~/.local/share/thoth/cache",
+  "runtime_dir": "~/.local/share/thoth/runtime",
+  "data_dir": "~/.local/share/thoth",
+  "tts_backend": "piper",
+  "piper_model": "~/ThothModels/en_US-lessac-medium.onnx"
 }

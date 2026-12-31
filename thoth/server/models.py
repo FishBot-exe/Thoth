@@ -16,6 +16,50 @@ class ModelError(RuntimeError):
     pass
 
 
+def is_provider(cfg):
+    return str(cfg.get("backend", "local")).strip().lower() == "provider"
+
+
+def resolve_model_id(cfg, model_ref):
+    """Resolve a model slot name (default/compact/...) to a concrete model id."""
+    ref = str(model_ref or "")
+    slots = cfg.get("model_slots") or {}
+    target = slots.get(ref)
+    if target:
+        return target
+    return ref
+
+
+def llm_base_url(cfg):
+    if is_provider(cfg):
+        prov = cfg.get("provider") or {}
+        return str(prov.get("base_url") or "").rstrip("/")
+    return str(cfg.get("llama_url") or "http://127.0.0.1:8080").rstrip("/")
+
+
+def llm_headers(cfg):
+    headers = {"Content-Type": "application/json"}
+    if is_provider(cfg):
+        prov = cfg.get("provider") or {}
+        key = prov.get("api_key") or ""
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+    return headers
+
+
+def provider_public(cfg):
+    prov = cfg.get("provider") or {}
+    enabled = is_provider(cfg)
+    return {
+        "enabled": enabled,
+        "base_url": str(prov.get("base_url") or ""),
+        "model": str(prov.get("model") or ""),
+        "context": int(prov.get("context", 16384) or 16384),
+        "warn_on_vault_send": bool(prov.get("warn_on_vault_send", True)),
+        "has_key": bool(prov.get("api_key")),
+    }
+
+
 def _read_cmdline(pid):
     try:
         return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace").strip()
@@ -26,9 +70,12 @@ def _read_cmdline(pid):
 def llama_pids_for_port(port):
     """Return pids of our llama-server processes listening on a specific --port."""
     pids = []
-    uid = os.getuid()
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return pids
+    uid = os.getuid() if hasattr(os, "getuid") else None
     port_s = str(port)
-    for entry in Path("/proc").iterdir():
+    for entry in proc.iterdir():
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
@@ -43,7 +90,7 @@ def llama_pids_for_port(port):
             if line.startswith("Uid:"):
                 owner = int(line.split()[1])
                 break
-        if owner is not None and owner != uid:
+        if owner is not None and uid is not None and owner != uid:
             continue
         cmd = _read_cmdline(pid).split()
         found_port = None
@@ -72,6 +119,8 @@ class ModelManager:
         self.root = str(cfg["llama_url"]).rstrip("/")
         self.models = cfg.get("models", {})
         self.control = cfg.get("model_control", "local")
+        self.backend = str(cfg.get("backend", "local")).strip().lower() or "local"
+        self.provider = cfg.get("provider") or {}
         parsed = urllib.parse.urlparse(self.root)
         self.port = parsed.port or 8080
         self.models_dir = Path(cfg["models_dir"])
@@ -88,6 +137,8 @@ class ModelManager:
             return None
 
     def served_model(self):
+        if self.backend == "provider":
+            return self.provider.get("model") or None
         data = self._get_json("/v1/models")
         if not data:
             return None
@@ -97,12 +148,16 @@ class ModelManager:
         return models[0].get("id")
 
     def served_context(self):
+        if self.backend == "provider":
+            return int(self.provider.get("context", 16384) or 16384)
         data = self._get_json("/props")
         if not data:
             return None
         return (data.get("default_generation_settings") or {}).get("n_ctx")
 
     def healthy(self):
+        if self.backend == "provider":
+            return bool(self.provider.get("base_url") and self.provider.get("model"))
         data = self._get_json("/health")
         return bool(data and data.get("status") in ("ok", "no slot available"))
 
@@ -120,6 +175,16 @@ class ModelManager:
         return llama_pids_for_port(self.port)
 
     def _stop_server(self):
+        if self._proc is not None:
+            try:
+                if self._proc.poll() is None:
+                    self._proc.terminate()
+                    self._proc.wait(timeout=10)
+            except Exception:
+                try:
+                    self._proc.kill()
+                except Exception:
+                    pass
         pids = self._server_pids()
         for pid in pids:
             try:
@@ -162,10 +227,11 @@ class ModelManager:
         raise ModelError("llama-server not found on PATH")
 
     # ---- public API -------------------------------------------------------
-    def model_info(self, model_id):
+    def model_info(self, model_ref):
+        model_id = resolve_model_id(self.cfg, model_ref)
         model = self.models.get(model_id)
         if not model:
-            raise ModelError(f"unknown model '{model_id}'")
+            raise ModelError(f"unknown model '{model_ref}'")
         return model
 
     def model_for_alias(self, alias):
@@ -186,6 +252,9 @@ class ModelManager:
             "context": self.served_context() if alias else None,
             "free_mem_mb": self.free_mem_mb(),
             "control": self.control,
+            "backend": self.backend,
+            "online": self.backend == "provider",
+            "provider": provider_public(self.cfg) if self.backend == "provider" else None,
             "models": [
                 {"id": mid, "label": m.get("label", mid), "file": m.get("file"),
                  "context": m.get("context", 16384), "current": mid == model_id}
@@ -203,9 +272,17 @@ class ModelManager:
                     pass
 
         with self._lock:
+            model_id = resolve_model_id(self.cfg, model_id)
             model = self.model_info(model_id)
             alias = model["file"]
             context = int(model.get("context", 16384))
+            if self.backend == "provider":
+                if not (self.provider.get("base_url") and self.provider.get("model")):
+                    raise ModelError("provider backend is not configured (run setup)")
+                prov_ctx = int(self.provider.get("context", 16384) or 16384)
+                st = self.status()
+                st["context"] = prov_ctx
+                return st
             if self.control == "none":
                 current = self.served_model()
                 if current != alias:
@@ -222,7 +299,10 @@ class ModelManager:
             else:
                 note("loading model...")
 
-            path = self.models_dir / alias
+            if model.get("path"):
+                path = Path(str(model["path"])).expanduser()
+            else:
+                path = self.models_dir / alias
             if not path.is_file():
                 raise ModelError(f"missing model file: {path}")
 
@@ -246,7 +326,7 @@ class ModelManager:
                 "--alias", alias,
                 "-c", str(context),
                 "-np", "1",
-                "-ngl", "0",
+                "-ngl", str(int(model.get("ngl", self.cfg.get("gpu_layers", 0)))),
                 "-t", str(int(model.get("threads", 4))),
                 "-ub", str(int(model.get("ubatch", 256))),
                 "--host", "127.0.0.1",

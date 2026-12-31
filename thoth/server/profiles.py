@@ -130,9 +130,11 @@ def render_profile_text(profile):
 def validate_profile(profile, cfg, partial=False):
     out = {}
     models = cfg.get("models", {})
+    slots = cfg.get("model_slots") or {}
+    default_model = "default" if slots.get("default") in models else next(iter(models), "")
     defaults = {
         **DEFAULTS,
-        "model": next(iter(models), ""),
+        "model": default_model,
     }
     for key in FRONT_KEYS:
         val = profile.get(key, defaults.get(key))
@@ -143,8 +145,12 @@ def validate_profile(profile, cfg, partial=False):
                 raise ProfileError(f"{key} must be text")
             val = val.strip()
         elif key == "model":
-            if not isinstance(val, str) or val not in models:
-                raise ProfileError(f"unknown model '{val}' (choose one of: {', '.join(models)})")
+            valid = isinstance(val, str) and (
+                val in models or (val in slots and slots.get(val) in models)
+            )
+            if not valid:
+                choices = list(models) + [k for k in slots if slots.get(k) in models]
+                raise ProfileError(f"unknown model '{val}' (choose one of: {', '.join(choices)})")
         elif key == "temperature":
             try:
                 val = float(val)

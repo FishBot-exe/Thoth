@@ -10,8 +10,10 @@ from pathlib import Path
 
 try:
     from .vault import TEXT_EXTS, VaultError, norm_rel
+    from .tools import find_tool
 except ImportError:
     from vault import TEXT_EXTS, VaultError, norm_rel
+    from tools import find_tool
 
 BOOK_EXTS = {".md", ".markdown"}
 EXCLUDE_TOP = {"00-system", "01-reference", "originals"}
@@ -129,9 +131,16 @@ class BookBuilder:
         rel = self.vault.relpath(target)
         cmd = self._command(rel, template)
         t0 = time.time()
+        env = dict(os.environ)
+        pandoc = find_tool(self.cfg, "pandoc", "pandoc_bin")
+        tectonic = find_tool(self.cfg, "tectonic", "tectonic_bin")
+        if pandoc:
+            env["THOTH_PANDOC_BIN"] = pandoc
+        if tectonic:
+            env["THOTH_TECTONIC_BIN"] = tectonic
         try:
             res = subprocess.run(
-                cmd, cwd=str(self.root), capture_output=True, text=True,
+                cmd, cwd=str(self.root), env=env, capture_output=True, text=True,
                 timeout=self.timeout,
             )
         except FileNotFoundError as e:

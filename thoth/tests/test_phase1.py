@@ -1,0 +1,230 @@
+import io
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import cli
+from server import hardware, paths
+from server.config import load_config, save_config
+from server.models import ModelManager, llm_headers, provider_public, resolve_model_id
+from server.thothd import make_server
+from server import tools
+
+
+class Phase1Tests(unittest.TestCase):
+    def test_model_catalog_and_tier_recommendation(self):
+        cat = cli.catalog()
+        self.assertGreaterEqual(len(cat["tiers"]), 5)
+        self.assertIn("embedding_model", cat)
+        for tier in cat["tiers"]:
+            for key in ("default", "compact", "creative_default", "creative_compact"):
+                self.assertIn(tier[key], cat["models"])
+        hw = {"gpu": {"vendor": "nvidia", "name": "RTX", "vram_gb": 12}}
+        rec = hardware.recommend_for_hw(hw, cat)
+        self.assertEqual(rec["tier"], "gpu12")
+        self.assertEqual(rec["default"], "qwen3.5-9b-q6k-standard")
+        self.assertEqual(rec["compact"], "qwen3.5-4b-q8-standard")
+        self.assertEqual(hardware.recommend_for_hw({"gpu": {"vendor": None, "vram_gb": 0}}, cat)["tier"], "mobile")
+        self.assertEqual(hardware.recommend_for_hw({"gpu": {"vendor": "nvidia", "vram_gb": 24}}, cat)["tier"], "gpu24")
+        self.assertEqual(hardware.recommend_for_hw({"gpu": {"vendor": "apple", "vram_gb": 16}}, cat)["tier"], "gpu16")
+
+    def test_model_slots_and_provider_helpers(self):
+        cfg = {
+            "backend": "provider",
+            "models": {"provider-default": {"label": "P", "file": "m", "context": 4096}},
+            "model_slots": {"default": "provider-default", "compact": "provider-default"},
+            "provider": {"base_url": "http://127.0.0.1:9999/v1", "model": "m",
+                         "api_key": "secret", "context": 4096, "warn_on_vault_send": True},
+        }
+        self.assertEqual(resolve_model_id(cfg, "default"), "provider-default")
+        self.assertEqual(resolve_model_id(cfg, "provider-default"), "provider-default")
+        self.assertEqual(llm_headers(cfg)["Authorization"], "Bearer secret")
+        pub = provider_public(cfg)
+        self.assertTrue(pub["enabled"])
+        self.assertTrue(pub["has_key"])
+        self.assertNotIn("api_key", pub)
+        self.assertTrue(pub["warn_on_vault_send"])
+
+    def test_config_save_strips_runtime_and_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text((Path(cli.APP_ROOT) / "config.json").read_text())
+            cfg = load_config(cfg_path)
+            cfg["provider"]["warn_on_vault_send"] = False
+            save_config(cfg, cfg_path)
+            raw = json.loads(cfg_path.read_text())
+            self.assertNotIn("root", raw)
+            self.assertNotIn("web_dir", raw)
+            self.assertNotIn("_config_path", raw)
+            self.assertFalse(raw["provider"]["warn_on_vault_send"])
+
+    def test_setup_cli_provider_writes_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            vault = Path(td) / "vault"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["setup", "--config", str(cfg_path), "--vault", str(vault),
+                               "--yes", "--backend", "provider",
+                               "--provider-url", "http://127.0.0.1:9999/v1",
+                               "--provider-model", "test-model", "--provider-key", "k",
+                               "--skip-pdf", "--skip-voice"])
+            self.assertEqual(rc, 0)
+            cfg = json.loads(cfg_path.read_text())
+            self.assertEqual(cfg["backend"], "provider")
+            self.assertEqual(cfg["provider"]["model"], "test-model")
+            self.assertEqual(cfg["model_slots"]["default"], "provider-default")
+            self.assertIn("thoth.md", [p.name for p in (vault / "00-system" / "profiles").iterdir()])
+            self.assertTrue((vault / "README.md").is_file())
+
+    def test_setup_cli_local_no_download_slots(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            vault = Path(td) / "vault"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["setup", "--config", str(cfg_path), "--vault", str(vault),
+                               "--yes", "--backend", "local", "--tier", "gpu8",
+                               "--flavor", "creative", "--no-download",
+                               "--skip-pdf", "--skip-voice", "--skip-embed"])
+            self.assertEqual(rc, 0)
+            cfg = json.loads(cfg_path.read_text())
+            self.assertEqual(cfg["model_slots"]["default"], "qwen3.5-9b-q4km-creative")
+            self.assertEqual(cfg["model_slots"]["compact"], "qwen3.5-4b-q4km-creative")
+            self.assertEqual(cfg["models"]["qwen3.5-9b-q4km-creative"]["ngl"], 99)
+
+    def test_tool_status_detects_configured_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            for n in ("pandoc", "tectonic", "ffmpeg", "whisper-cli", "piper"):
+                (tdir / n).write_text("#!/bin/sh\n")
+                (tdir / n).chmod(0o755)
+            (tdir / "model.bin").write_text("x")
+            (tdir / "voice.onnx").write_text("x")
+            cfg = {
+                "tools_dir": str(tdir),
+                "models_dir": str(tdir),
+                "whisper_model": str(tdir / "model.bin"),
+                "tts_backend": "piper",
+                "piper_model": str(tdir / "voice.onnx"),
+                "audio_player": "ffplay",
+            }
+            st = tools.tool_status(cfg)
+            self.assertTrue(st["pdf"]["ready"], st["pdf"])
+            self.assertTrue(st["voice"]["ready"], st["voice"])
+
+
+class FakeProviderHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    requests = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(length).decode())
+        FakeProviderHandler.requests.append((self.headers.get("Authorization"), body))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        for piece in ("hello ", "provider"):
+            frame = {"choices": [{"delta": {"content": piece}}]}
+            self.wfile.write(("data: " + json.dumps(frame) + "\n\n").encode())
+        self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]}) + "\n\n").encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+class ProviderApiTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeProviderHandler)
+        self.fake.daemon_threads = True
+        threading.Thread(target=self.fake.serve_forever, daemon=True).start()
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.vault = base / "vault"
+        self.vault.mkdir()
+        (self.vault / "README.md").write_text("# Test\n")
+        self.profiles = self.vault / "00-system" / "profiles"
+        self.profiles.mkdir(parents=True)
+        self.cfg_path = base / "config.json"
+        self.cfg_path.write_text("{}")
+        self.cfg = {
+            "host": "127.0.0.1", "port": 0,
+            "backend": "provider",
+            "llama_url": "http://127.0.0.1:1",
+            "provider": {"base_url": f"http://127.0.0.1:{self.fake.server_address[1]}/v1",
+                         "model": "provider-model", "api_key": "secret-key",
+                         "context": 4096, "warn_on_vault_send": True},
+            "vault": str(self.vault), "profiles_dir": str(self.profiles),
+            "models_dir": str(base / "models"), "tools_dir": str(base / "tools"),
+            "logs_dir": str(base / "logs"), "state_dir": str(base / "state"),
+            "cache_dir": str(base / "cache"), "index_path": str(base / "idx.db"),
+            "index_exclude_dirs": [], "library_dir": str(base / "library"),
+            "embed_enabled": False, "book_output_dir": str(self.vault / "print"),
+            "default_profile": "thoth", "auto_load_model": False,
+            "model_control": "none", "min_free_mem_mb": 0,
+            "llama_bin": "llama-server",
+            "models": {"provider-default": {"label": "Provider", "file": "provider-model", "context": 4096}},
+            "model_slots": {"default": "provider-default", "compact": "provider-default"},
+            "root": str(Path(cli.APP_ROOT)), "web_dir": str(Path(cli.APP_ROOT) / "web"),
+            "seed_profiles_dir": str(Path(cli.APP_ROOT) / "seed_profiles"),
+            "_config_path": str(self.cfg_path),
+        }
+        (self.profiles / "thoth.md").write_text(
+            "---\nname: Thoth\nmodel: default\ncontext: 2048\n---\nTest profile.\n")
+        self.srv, *_ = make_server(self.cfg, "127.0.0.1", 0)
+        self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.srv.shutdown(); self.srv.server_close()
+        self.fake.shutdown(); self.fake.server_close()
+        self.tmp.cleanup()
+
+    def test_provider_status_prefs_and_streaming_slot(self):
+        with urllib.request.urlopen(self.base + "/api/status", timeout=10) as r:
+            st = json.loads(r.read())
+        self.assertEqual(st["backend"], "provider")
+        self.assertTrue(st["provider"]["enabled"])
+        self.assertTrue(st["provider"]["warn_on_vault_send"])
+        self.assertNotIn("api_key", st["provider"])
+        req = urllib.request.Request(
+            self.base + "/api/provider/preferences", method="POST",
+            data=json.dumps({"warn_on_vault_send": False}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            res = json.loads(r.read())
+        self.assertFalse(res["provider"]["warn_on_vault_send"])
+        saved = json.loads(self.cfg_path.read_text())
+        self.assertFalse(saved["provider"]["warn_on_vault_send"])
+        # provider streaming chat using profile model slot 'default'
+        chat = json.dumps({"profile_id": "thoth", "mode": "one_shot",
+                           "messages": [{"role": "user", "content": "hi"}]}).encode()
+        req = urllib.request.Request(self.base + "/api/chat", data=chat, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        content = ""
+        with urllib.request.urlopen(req, timeout=20) as r:
+            for line in r:
+                line = line.decode().strip()
+                if line.startswith("data:"):
+                    ev = json.loads(line[5:].strip())
+                    if ev.get("type") == "delta":
+                        content += ev.get("content", "")
+        self.assertIn("hello", content)
+        auth, body = FakeProviderHandler.requests[-1]
+        self.assertEqual(auth, "Bearer secret-key")
+        self.assertEqual(body["model"], "provider-model")
+        self.assertNotIn("chat_template_kwargs", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

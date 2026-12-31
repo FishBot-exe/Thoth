@@ -23,8 +23,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from .config import load_config
-    from .models import ModelError, ModelManager
+    from .config import load_config, save_config
+    from .models import (ModelError, ModelManager, is_provider, llm_base_url,
+                     llm_headers, provider_public, resolve_model_id)
     from .profiles import ProfileError, ProfileStore
     from .book import BookBuilder, BookError
     from .proposals import ProposalError, ProposalStore
@@ -32,9 +33,11 @@ try:
     from .embeddings import EmbedError, EmbedManager
     from .library import LibraryError, LibraryStore
     from .voice import VoiceError, VoiceService
+    from .tools import tool_status
 except ImportError:
-    from config import load_config
-    from models import ModelError, ModelManager
+    from config import load_config, save_config
+    from models import (ModelError, ModelManager, is_provider, llm_base_url,
+                    llm_headers, provider_public, resolve_model_id)
     from profiles import ProfileError, ProfileStore
     from book import BookBuilder, BookError
     from proposals import ProposalError, ProposalStore
@@ -42,6 +45,7 @@ except ImportError:
     from embeddings import EmbedError, EmbedManager
     from library import LibraryError, LibraryStore
     from voice import VoiceError, VoiceService
+    from tools import tool_status
 
 VERSION = "0.2.0"
 MAX_BODY = 2 * 1024 * 1024
@@ -468,6 +472,8 @@ class ThothHandler(BaseHTTPRequestHandler):
             if path == "/api/status":
                 status = self.manager.status()
                 status.update({
+                    "provider": provider_public(self.cfg),
+                    "tools": tool_status(self.cfg),
                     "version": VERSION,
                     "profiles_dir": self.cfg["profiles_dir"],
                     "vault": self.cfg["vault"],
@@ -573,6 +579,15 @@ class ThothHandler(BaseHTTPRequestHandler):
                 result = self.voice.transcribe(audio, self.headers.get("Content-Type", ""))
                 return self.send_json(200, result)
             data = self.read_json()
+            if path == "/api/provider/preferences":
+                prov = self.cfg.setdefault("provider", {})
+                if "warn_on_vault_send" in data:
+                    prov["warn_on_vault_send"] = bool(data.get("warn_on_vault_send"))
+                try:
+                    save_config(self.cfg)
+                except Exception as e:
+                    log("provider prefs save failed:", repr(e))
+                return self.send_json(200, {"ok": True, "provider": provider_public(self.cfg)})
             if path == "/api/profiles":
                 prof = self.profiles.create(self._profile_in(data))
                 return self.send_json(201, self._profile_out(prof))
@@ -711,9 +726,14 @@ class ThothHandler(BaseHTTPRequestHandler):
         if not isinstance(profile_id, str) or not profile_id:
             raise ProfileError("profile_id is required")
         profile = self.profiles.get(profile_id)
-        model_id = profile.get("model")
+        model_ref = profile.get("model")
+        model_id = resolve_model_id(self.cfg, model_ref)
         model = self.manager.model_info(model_id)
-        model_ctx = min(int(model.get("context", 16384)), int(profile.get("context", 16384)))
+        model_ctx = min(int(model.get("context", 16384)),
+                        int(profile.get("context", 16384)))
+        if is_provider(self.cfg):
+            model_ctx = min(int(self.cfg.get("provider", {}).get("context", model_ctx) or model_ctx),
+                            int(profile.get("context", 16384)))
         messages, trimmed = build_messages(profile, mode, data.get("messages"), model_ctx)
         messages[0]["content"] = messages[0]["content"].rstrip() + "\n\n" + TOOL_GUIDANCE
         max_tokens = int(profile.get("max_tokens", 1200))
@@ -837,7 +857,8 @@ class ThothHandler(BaseHTTPRequestHandler):
     def _stream_round(self, alias, messages, temperature, top_p, max_tokens, thinking,
                       outer_first_token_at, allow_tools=True):
         """One streamed completion with tools. Returns content/tool_calls or None."""
-        url = self.cfg["llama_url"] + "/v1/chat/completions"
+        url = llm_base_url(self.cfg) + "/v1/chat/completions"
+        provider = is_provider(self.cfg)
         body = {
             "model": alias,
             "messages": messages,
@@ -845,13 +866,14 @@ class ThothHandler(BaseHTTPRequestHandler):
             "top_p": top_p,
             "max_tokens": max_tokens,
             "stream": True,
-            "chat_template_kwargs": {"enable_thinking": bool(thinking)},
         }
+        if not provider:
+            body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
         if allow_tools:
             body["tools"] = TOOLS
         req = urllib.request.Request(
             url, data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=llm_headers(self.cfg),
         )
         started = time.monotonic()
         first_token_at = None
@@ -865,9 +887,9 @@ class ThothHandler(BaseHTTPRequestHandler):
             resp = urllib.request.urlopen(req, timeout=900)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")[:500]
-            raise ModelError(f"llama-server HTTP {e.code}: {detail}")
+            raise ModelError(f"model backend HTTP {e.code}: {detail}")
         except Exception as e:
-            raise ModelError(f"cannot reach llama-server: {e}")
+            raise ModelError(f"cannot reach model backend: {e}")
         try:
             with resp:
                 for raw in resp:
@@ -1016,6 +1038,8 @@ def make_server(cfg=None, host=None, port=None):
 
 def prewarm_prefix(cfg, store, manager, profile_id):
     """Populate llama-server's prompt cache with the default profile's system+tools prefix."""
+    if is_provider(cfg):
+        return False
     try:
         prof = store.get(profile_id)
         model = manager.model_info(prof.get("model"))
@@ -1038,9 +1062,9 @@ def prewarm_prefix(cfg, store, manager, profile_id):
             "chat_template_kwargs": {"enable_thinking": bool(prof.get("enable_thinking", False))},
         }
         req = urllib.request.Request(
-            cfg["llama_url"] + "/v1/chat/completions",
+            llm_base_url(cfg) + "/v1/chat/completions",
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=llm_headers(cfg),
         )
         with urllib.request.urlopen(req, timeout=180) as r:
             r.read()
@@ -1055,7 +1079,7 @@ def main():
     cfg = load_config()
     srv, cfg, store, manager, vault, proposals, books, embed, library, voice = make_server(cfg)
     log(f"thothd {VERSION} on http://{cfg['host']}:{cfg['port']} "
-        f"llama={cfg['llama_url']} vault={cfg['vault']}")
+        f"backend={cfg.get('backend', 'local')} vault={cfg['vault']}")
 
     def warm_index():
         try:
@@ -1069,7 +1093,7 @@ def main():
 
     threading.Thread(target=warm_index, daemon=True, name="warm-index").start()
 
-    if cfg.get("auto_load_model") and cfg.get("model_control", "local") == "local":
+    if (not is_provider(cfg)) and cfg.get("auto_load_model") and cfg.get("model_control", "local") == "local":
         def warm():
             try:
                 desired = store.default_id()

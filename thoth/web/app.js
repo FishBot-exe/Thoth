@@ -207,6 +207,11 @@
     buildGo: $("build-go"),
     buildStatus: $("build-status"),
     buildRecent: $("build-recent"),
+    providerWarning: $("provider-warning"),
+    providerWarningText: $("provider-warning-text"),
+    providerWarningDisable: $("provider-warning-disable"),
+    providerWarningCancel: $("provider-warning-cancel"),
+    providerWarningContinue: $("provider-warning-continue"),
   };
 
   // ---- storage -----------------------------------------------------------
@@ -594,6 +599,7 @@
       if (st.alias) {
         const label = st.model_label || shortAlias(st.alias);
         const ctx = st.context ? `${Math.round(st.context / 1024)}K` : "";
+        if (st.backend === "provider") label += " · remote";
         setStatus(st.healthy ? "ok" : "busy", [label, ctx, mem].filter(Boolean).join(" · "), st.alias || "");
       } else {
         setStatus("idle", ["No model loaded", mem].filter(Boolean).join(" · "), "Model loads when you send a message");
@@ -1075,6 +1081,39 @@
     els.input.style.height = h + "px";
   }
 
+  // ---- provider warning --------------------------------------------------
+  function providerNeedsWarning() {
+    const p = state.status && state.status.provider;
+    return Boolean(p && p.enabled && p.warn_on_vault_send);
+  }
+
+  function askProviderWarning() {
+    return new Promise((resolve) => {
+      if (!providerNeedsWarning()) return resolve(true);
+      const p = state.status.provider;
+      state.providerWarnResolver = resolve;
+      els.providerWarningText.textContent =
+        `You are connected to a remote provider (${p.model || "model"} at ${p.base_url || "remote URL"}). ` +
+        "Your message and any vault/library content retrieved by tools will be sent off this device. " +
+        "Continue with this message?";
+      els.providerWarningDisable.checked = false;
+      els.providerWarning.classList.remove("hidden");
+    });
+  }
+
+  function finishProviderWarning(ok) {
+    if (ok && els.providerWarningDisable.checked) {
+      if (state.status && state.status.provider) state.status.provider.warn_on_vault_send = false;
+      api("/api/provider/preferences", {
+        method: "POST", body: JSON.stringify({ warn_on_vault_send: false }),
+      }).catch(() => {});
+    }
+    els.providerWarning.classList.add("hidden");
+    const r = state.providerWarnResolver;
+    state.providerWarnResolver = null;
+    if (r) r(Boolean(ok));
+  }
+
   // ---- send / stream -----------------------------------------------------
   async function sendMessage() {
     if (state.streaming) return;
@@ -1094,6 +1133,7 @@
       return null;
     }
     hideBanner();
+    if (!(await askProviderWarning())) return null;
     const history = currentHistory();
     const profile = currentProfile();
     const userMsg = { id: nextId(), role: "user", content: text };
@@ -1974,7 +2014,7 @@
     const f = state.bookFiles.find((x) => x.path === state.bookSelected);
     els.buildSelected.textContent = f ? f.path : "No file selected";
     const building = els.buildGo.dataset.busy === "1";
-    els.buildGo.disabled = !f || building;
+    els.buildGo.disabled = !f || building || !state.bookPdfReady;
     els.buildTemplate.disabled = building;
   }
 
@@ -2029,10 +2069,19 @@
     els.buildFilter.value = "";
     renderBookTemplates(state.bookTemplates, "rulebook");
     try {
-      const [files, recent] = await Promise.all([
+      const [files, recent, status] = await Promise.all([
         api("/api/book/files"),
         api("/api/book/recent"),
+        api("/api/status").catch(() => null),
       ]);
+      if (status) {
+        state.status = status;
+        state.bookPdfReady = !(status.tools && status.tools.pdf && status.tools.pdf.ready === false);
+        const pdfTip = status.tools && status.tools.pdf ? status.tools.pdf.message : "";
+        if (!state.bookPdfReady) buildError((pdfTip || "PDF tools are not installed") + " — run `thoth setup` or install Pandoc and Tectonic to enable Build PDF.");
+      } else {
+        state.bookPdfReady = true;
+      }
       state.bookFiles = files.files || [];
       renderBookTemplates(files.templates, files.default_template || "rulebook");
       if (files.output_rel) els.buildOutdir.textContent = files.output_rel;
@@ -2261,6 +2310,11 @@
 
   // ---- events ------------------------------------------------------------
   function bindEvents() {
+    els.providerWarningContinue.addEventListener("click", () => finishProviderWarning(true));
+    els.providerWarningCancel.addEventListener("click", () => finishProviderWarning(false));
+    els.providerWarning.addEventListener("click", (e) => {
+      if (e.target === els.providerWarning) finishProviderWarning(false);
+    });
     els.send.addEventListener("click", sendMessage);
     els.stop.addEventListener("click", stopStreaming);
     els.input.addEventListener("input", autoResizeInput);

@@ -1,7 +1,7 @@
 ---
 name: Thoth
 description: Default Thoth Workbench partner — a careful scribe, researcher, and editor with a light touch of the old patron of knowledge and magic.
-model: qwen35-4b-standard
+model: default
 temperature: 0.5
 top_p: 0.9
 max_tokens: 1200

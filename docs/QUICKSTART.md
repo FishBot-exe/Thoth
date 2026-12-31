@@ -1,33 +1,17 @@
-# Quickstart (developer preview)
+# Quickstart
 
-This Phase 0 scaffold covers the sanitized core server, web UI, PDF templates, library pipeline,
-starter profiles, and tests. One-click setup scripts (portable Python, model shelf, PDF/voice
-dependencies) are the next phase.
+1. From the repository root run the setup script for your OS:
+   - Linux/macOS: `./bin/setup.sh`
+   - Windows: `powershell -ExecutionPolicy Bypass -File .\bin\setup.ps1`
+2. Answer the prompts:
+   - Vault folder (a starter vault with README, sample note, and seed profiles is created).
+   - Model tier (auto-recommended from detected GPU/RAM) and Standard vs Creative flavor, or
+     choose BYO local or an OpenAI-compatible provider.
+   - Optional PDF toolchain (Pandoc + Tectonic) and voice toolchain (ffmpeg + whisper.cpp +
+     Piper). Skipping disables those buttons with clear warnings; install later by re-running
+     setup or `--install-pdf` / `--install-voice`.
+3. Start the app with `./bin/thoth run` (or `bin\thoth.cmd run`) and open the browser UI.
+4. Check everything with `./bin/thoth healthcheck`.
 
-1. Run the test suite:
-
-   ```bash
-   cd thoth
-   PYTHONPATH=. python3 -m unittest discover -s tests
-   ```
-
-2. Create a local vault folder (or copy `examples/vault`) and make a config from
-   `thoth/config.json` pointing `vault`, `profiles_dir`, `book_output_dir`, and `git_dir` at
-   your local paths.
-
-3. Build the reference library only if you want one (optional; no library is bundled). See
-   `thoth/library/README.md`.
-
-4. Start the local server:
-
-   ```bash
-   cd thoth
-   python3 server/thothd.py
-   ```
-
-   Open `http://127.0.0.1:8090` in your browser. With `model_control: none` you can connect an
-   existing OpenAI-compatible local server; otherwise start/manage `llama-server` through the
-   app once models and tool paths are configured.
-
-Full setup automation, model downloads, PDF/voice dependency prompts, skills UI, and character
-cards are scheduled in upcoming phases.
+Full guides: `SETUP-LINUX.md`, `SETUP-MACOS.md`, `SETUP-WINDOWS.md`, `MODELS.md`,
+`PROVIDERS.md`, `DEV.md`.

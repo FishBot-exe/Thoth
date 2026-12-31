@@ -24,6 +24,7 @@ Each font is licensed under the SIL Open Font License, Version 1.1. License copi
 Setup/download helpers may fetch the following components at the user's request. They are not
 redistributed in this repository and remain under their own upstream licenses:
 
+- **Python runtime** (python-build-standalone, when bootstrapped) — Python Software Foundation License
 - **llama.cpp / llama-server** — MIT License
 - **Pandoc** — GPL-2.0-or-later (downloaded separately; invoked as an external tool)
 - **Tectonic** — upstream license applies (downloaded separately)

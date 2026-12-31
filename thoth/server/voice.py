@@ -41,7 +41,10 @@ class VoiceService:
         self.whisper_model = Path(cfg.get("whisper_model", "~/src/whisper.cpp/models/ggml-base.en.bin")).expanduser()
         self.whisper_threads = int(cfg.get("whisper_threads", 4))
         self.ffmpeg_bin = cfg.get("ffmpeg_bin", "ffmpeg")
-        self.tts_bin = cfg.get("tts_bin", "piper")
+        self.tts_backend = str(cfg.get("tts_backend", "command")).strip().lower() or "command"
+        self.tts_bin = cfg.get("tts_bin", "piper" if self.tts_backend == "piper" else "tts")
+        self.piper_model = Path(cfg.get("piper_model", cfg.get("tts_model", ""))).expanduser() if (cfg.get("piper_model") or cfg.get("tts_model")) else None
+        self.audio_player = cfg.get("audio_player", "")
         self.tts_stream = cfg.get("tts_stream", "MUSIC")
         try:
             self.tts_rate = float(cfg.get("tts_rate", 1.0))
@@ -56,9 +59,12 @@ class VoiceService:
     def status(self):
         whisper = self._which(self.whisper_bin, "whisper-cli")
         ffmpeg = self._which(self.ffmpeg_bin, "ffmpeg")
-        tts = self._which(self.tts_bin, "piper")
+        tts = self._which(self.tts_bin, "piper" if self.tts_backend == "piper" else "tts")
         model_ok = self.whisper_model.is_file()
-        ready = bool(self.enabled and whisper and ffmpeg and tts and model_ok)
+        tts_model_ok = True
+        if self.tts_backend == "piper":
+            tts_model_ok = bool(self.piper_model and self.piper_model.is_file())
+        ready = bool(self.enabled and whisper and ffmpeg and tts and model_ok and tts_model_ok)
         return {
             "enabled": bool(self.enabled),
             "ready": ready,
@@ -67,10 +73,13 @@ class VoiceService:
             "model_exists": model_ok,
             "ffmpeg": ffmpeg,
             "tts": tts,
+            "tts_backend": self.tts_backend,
+            "tts_model": str(self.piper_model) if self.piper_model else "",
             "tts_stream": self.tts_stream,
             "error": None if ready else (
                 "voice is disabled" if not self.enabled else
-                "whisper-cli/ffmpeg/tts or the whisper model is missing"
+                ("voice: whisper-cli/ffmpeg/whisper model missing" if not (whisper and ffmpeg and model_ok)
+                 else "voice: TTS tool or voice model missing")
             ),
         }
 
@@ -134,16 +143,60 @@ class VoiceService:
         st = self.status()
         if not st["ready"]:
             raise VoiceError(st.get("error") or "voice tools unavailable")
-        cmd = [st["tts"], "-s", self.tts_stream, "-r", str(self.tts_rate)]
         timeout = min(240, max(30, int(len(spoken) / 8) + 30))
         t0 = time.monotonic()
-        try:
-            # pass text on stdin so leading dashes/options are never misread by the TTS tool
-            res = subprocess.run(cmd, input=spoken, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise VoiceError("text-to-speech timed out")
-        if res.returncode != 0:
-            tail = (res.stderr or res.stdout or "").strip()[-300:]
-            raise VoiceError(f"TTS failed: {tail or 'tts error'}")
+        if self.tts_backend == "piper":
+            self._speak_piper(spoken, st, timeout)
+        else:
+            cmd = [st["tts"], "-s", self.tts_stream, "-r", str(self.tts_rate)]
+            try:
+                # pass text on stdin so leading dashes/options are never misread by the TTS tool
+                res = subprocess.run(cmd, input=spoken, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise VoiceError("text-to-speech timed out")
+            if res.returncode != 0:
+                tail = (res.stderr or res.stdout or "").strip()[-300:]
+                raise VoiceError(f"TTS failed: {tail or 'tts error'}")
         return {"ok": True, "spoken": True, "chars": len(spoken),
                 "elapsed_s": round(time.monotonic() - t0, 2)}
+
+    def _speak_piper(self, spoken, st, timeout):
+        import sys
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="tts-", dir=str(self.tmp_dir)) as td:
+            wav = Path(td) / "speech.wav"
+            try:
+                res = subprocess.run(
+                    [st["tts"], "--model", st["tts_model"], "--output_file", str(wav)],
+                    input=spoken, capture_output=True, text=True, timeout=timeout,
+                )
+            except subprocess.TimeoutExpired:
+                raise VoiceError("text-to-speech timed out")
+            if res.returncode != 0 or not wav.is_file():
+                tail = (res.stderr or res.stdout or "").strip()[-300:]
+                raise VoiceError(f"Piper TTS failed: {tail or 'piper error'}")
+            player = None
+            if self.audio_player:
+                player = self.audio_player.split()
+            elif sys.platform == "darwin":
+                player = [shutil.which("afplay") or "afplay"]
+            elif sys.platform == "win32":
+                player = ["powershell", "-NoProfile", "-Command",
+                          f"(New-Object Media.SoundPlayer '{str(wav)}').PlaySync()"]
+            else:
+                ffplay = shutil.which("ffplay")
+                if ffplay:
+                    player = [ffplay, "-nodisp", "-autoexit", "-loglevel", "quiet"]
+                else:
+                    paplay = shutil.which("paplay") or shutil.which("aplay")
+                    if paplay:
+                        player = [paplay]
+            if not player:
+                raise VoiceError("no audio player found for Piper output (install ffplay or set audio_player)")
+            try:
+                play = subprocess.run(player + [str(wav)], capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                raise VoiceError("audio playback timed out")
+            if play.returncode != 0:
+                tail = (play.stderr or play.stdout or "").strip()[-300:]
+                raise VoiceError(f"audio playback failed: {tail}")

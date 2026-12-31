@@ -1,7 +1,7 @@
 ---
 name: Game Designer
 description: Tabletop game design and development partner for rules structure, playtesting, and worldbuilding notes with approval-only edits.
-model: qwen35-4b-standard
+model: default
 temperature: 0.6
 top_p: 0.9
 max_tokens: 1200

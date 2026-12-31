@@ -18,6 +18,7 @@ Prints one JSON object to stdout.
 """
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -480,15 +481,16 @@ def prepare_general_markdown(body, src_dir, vault_root, tmp_dir):
     return re.sub(r"!\[([^\]]*)\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", repl, text)
 
 
-def convert_markdown(body, template="rulebook"):
+def convert_markdown(body, template="rulebook", pandoc_bin=None):
     template = normalize_template(template)
     text = body.replace("\r\n", "\n").replace("\r", "\n")
+    pandoc = pandoc_bin or os.environ.get("THOTH_PANDOC_BIN") or "pandoc"
     if template == "general":
         text = preprocess_callouts(text, "general")
-        cmd = ["pandoc", "-f", "gfm", "-t", "latex", "--no-highlight"]
+        cmd = [pandoc, "-f", "gfm", "-t", "latex", "--no-highlight"]
     else:
         text = preprocess_callouts(text, "rulebook")
-        cmd = ["pandoc", "-f", "gfm", "-t", "latex", "--no-highlight"]
+        cmd = [pandoc, "-f", "gfm", "-t", "latex", "--no-highlight"]
     try:
         res = subprocess.run(cmd, input=text, capture_output=True, text=True, timeout=120)
     except FileNotFoundError:
@@ -622,7 +624,8 @@ def slugify(text):
     return slug or "document"
 
 
-def build(vault_root, assets_dir, out_dir, source, slug=None, template="rulebook"):
+def build(vault_root, assets_dir, out_dir, source, slug=None, template="rulebook",
+          pandoc_bin=None, tectonic_bin=None):
     t0 = time.time()
     template = normalize_template(template)
     vault_root = Path(vault_root).expanduser().resolve()
@@ -666,13 +669,13 @@ def build(vault_root, assets_dir, out_dir, source, slug=None, template="rulebook
         else:
             body_md = prepare_general_markdown(body_md, src.parent, vault_root, tmp)
         wrapper = compose_wrapper(fm, title_fallback=src.stem, template=template)
-        body_tex = convert_markdown(body_md, template)
+        body_tex = convert_markdown(body_md, template, pandoc_bin=pandoc_bin)
         if template == "general":
             body_tex = harden_general_latex(body_tex)
         (tmp / "body.tex").write_text(body_tex, encoding="utf-8")
         (tmp / "wrapper.tex").write_text(wrapper, encoding="utf-8")
 
-        tectonic = shutil.which("tectonic") or "tectonic"
+        tectonic = tectonic_bin or os.environ.get("THOTH_TECTONIC_BIN") or shutil.which("tectonic") or "tectonic"
         cmd = [tectonic, "-X", "compile", "wrapper.tex"]
         try:
             res = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=240)
@@ -717,9 +720,12 @@ def main():
     ap.add_argument("--input", required=True)
     ap.add_argument("--slug", default=None)
     ap.add_argument("--template", default="rulebook")
+    ap.add_argument("--pandoc-bin", default=None)
+    ap.add_argument("--tectonic-bin", default=None)
     args = ap.parse_args()
     try:
-        result = build(args.vault, args.assets, args.out, args.input, args.slug, args.template)
+        result = build(args.vault, args.assets, args.out, args.input, args.slug, args.template,
+                       pandoc_bin=args.pandoc_bin, tectonic_bin=args.tectonic_bin)
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except BuildError as e:

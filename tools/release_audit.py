@@ -81,7 +81,7 @@ def audit(root: Path, denylist=None):
                 errors.append(f"binary too large ({size} bytes): {rel}")
             scanned += 1
             continue
-        if suffix not in TEXT_EXTS and path.name not in (".gitignore", "LICENSE", "NOTICE"):
+        if suffix not in TEXT_EXTS and path.name not in (".gitignore", "LICENSE", "NOTICE", "thoth"):
             errors.append(f"unexpected file type: {rel}")
             continue
         if size > 2 * 1024 * 1024:

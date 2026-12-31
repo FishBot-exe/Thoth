@@ -1,7 +1,7 @@
 ---
 name: General Assistant
 description: Conservative, concise assistant with vault tools and approval-only edits.
-model: qwen35-4b-standard
+model: default
 temperature: 0.5
 top_p: 0.9
 max_tokens: 900

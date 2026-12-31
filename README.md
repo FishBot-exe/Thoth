@@ -7,9 +7,9 @@ and citations, approval-only editing, PDF building, voice mode, reusable skills,
 profile-specific tools. It is designed to run locally on Linux, macOS, and Windows with no
 required cloud services.
 
-> **Project status:** early public scaffold (Phase 0). The implementation plan is in
-> [`PLAN.md`](PLAN.md); portable setup scripts, expanded model shelf, skills/character-card GUI,
-> and desktop packaging arrive in the next phases.
+> **Project status:** Phase 1 — portable core, setup/launcher scripts, model catalog/hardware
+> detection, provider support, and PDF/voice dependency installers are implemented. The full
+> plan is in [`PLAN.md`](PLAN.md); skills/character-card GUI and desktop packaging arrive next.
 
 ## What it is for
 
@@ -53,23 +53,45 @@ tools/                   release audit and developer utilities
 
 See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands.
 
+## Quick start
+
+**Linux / macOS**
+```bash
+./bin/setup.sh     # bootstraps Python 3.11+ if needed and runs the setup wizard
+./bin/thoth run    # starts the local server + opens the browser UI
+```
+
+**Windows (PowerShell)**
+```powershell
+powershell -ExecutionPolicy Bypass -File .\bin\setup.ps1
+.\bin\thoth.cmd run
+```
+
+Setup detects your hardware and recommends a Qwen3.5 model tier, lets you choose Standard vs
+Creative flavor (or BYO local/provider), and offers to install portable PDF (Pandoc + Tectonic)
+and voice (ffmpeg + whisper.cpp + Piper) tools. If you skip optional tools, the UI warns which
+features will remain unavailable. See `docs/SETUP-{LINUX,MACOS,WINDOWS}.md`,
+`docs/MODELS.md`, and `docs/PROVIDERS.md`.
+
+Useful commands:
+
+```bash
+thoth setup          # reconfigure models/backend/optional tools
+thoth run            # start the app
+thoth healthcheck    # check config, vault, backend, tools
+thoth models -v      # show the model catalog
+```
+
 ## Developer quick start
 
 ```bash
 cd thoth
 PYTHONPATH=. python3 -m unittest discover -s tests
+python3 ../tools/release_audit.py --root ..
 ```
 
-The unit/API suite runs without models or network access (mocks for model/voice services). To
-try the local server manually, copy `thoth/config.json`, point `vault`/`profiles_dir` at a local
-folder, and run:
-
-```bash
-python3 server/thothd.py
-```
-
-Setup/launcher scripts that bootstrap Python, models, tools, and a starter vault are planned
-for Phase 1.
+The unit/API suite runs without models or network access (mocks for model/voice/provider
+services).
 
 ## Licensing
 

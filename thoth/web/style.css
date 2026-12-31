@@ -1009,3 +1009,6 @@ button, input, select, textarea { font-family: var(--ui-font); }
 .profile-rotary { display: none; }
 .profile-display { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
 .profile-drums { display: none; }
+
+.provider-warning-inner { max-width: 480px; }
+.provider-warning-inner .check { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
