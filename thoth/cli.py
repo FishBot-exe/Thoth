@@ -72,7 +72,7 @@ def _new_config(config_path):
 
 
 def _ensure_dirs(cfg):
-    for key in ("vault", "profiles_dir", "models_dir", "tools_dir", "logs_dir",
+    for key in ("vault", "profiles_dir", "skills_dir", "models_dir", "tools_dir", "logs_dir",
                 "state_dir", "cache_dir", "runtime_dir", "library_dir"):
         if cfg.get(key):
             Path(cfg[key]).expanduser().mkdir(parents=True, exist_ok=True)
@@ -138,14 +138,15 @@ def cmd_setup(args):
     # keep derived paths aligned when they still point at old defaults
     if args.vault or not cfg.get("profiles_dir") or str(Path(cfg.get("profiles_dir", "")).expanduser()).startswith(str(paths.default_vault_path())):
         cfg["profiles_dir"] = str(Path(cfg["vault"]) / "00-system" / "profiles")
+        cfg["skills_dir"] = str(Path(cfg["vault"]) / "00-system" / "skills")
     if args.vault or not cfg.get("book_output_dir") or str(Path(cfg.get("book_output_dir", "")).expanduser()).startswith(str(paths.default_vault_path())):
         cfg["book_output_dir"] = str(Path(cfg["vault"]) / "print")
     dvals = paths.default_config_values()
-    for k in ("models_dir", "tools_dir", "logs_dir", "state_dir", "cache_dir", "runtime_dir",
+    for k in ("skills_dir", "models_dir", "tools_dir", "logs_dir", "state_dir", "cache_dir", "runtime_dir",
               "library_dir", "index_path", "git_dir", "config_dir", "data_dir"):
         if not cfg.get(k):
             cfg[k] = dvals[k]
-    for k in ("models_dir", "tools_dir", "logs_dir", "state_dir", "cache_dir", "runtime_dir",
+    for k in ("skills_dir", "models_dir", "tools_dir", "logs_dir", "state_dir", "cache_dir", "runtime_dir",
               "library_dir", "index_path", "git_dir", "config_dir", "data_dir"):
         cfg[k] = str(Path(cfg[k]).expanduser())
     _ensure_dirs(cfg)

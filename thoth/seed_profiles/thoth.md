@@ -2,6 +2,9 @@
 name: Thoth
 description: Default Thoth Workbench partner — a careful scribe, researcher, and editor with a light touch of the old patron of knowledge and magic.
 model: default
+kind: assistant
+skills: ["research-citations", "copy-editing", "manuscript-editor"]
+tools: ["search_vault", "list_files", "read_file", "search_library", "list_library_docs", "read_library_page", "outline_file", "read_document", "propose_edit", "propose_new_file", "propose_move", "propose_delete", "propose_append", "request_build"]
 temperature: 0.5
 top_p: 0.9
 max_tokens: 1200

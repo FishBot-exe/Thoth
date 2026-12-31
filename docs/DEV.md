@@ -16,9 +16,12 @@ thoth/
 │  ├─ tools.py         PDF/voice tool detection + portable installers
 │  ├─ models.py        local llama-server lifecycle (one chat model at a time)
 │  ├─ embeddings.py    local nomic embed server lifecycle
-│  ├─ profiles.py      Markdown profile files (YAML front matter + body)
+│  ├─ profiles.py      Markdown profiles + character-card fields (YAML front matter + body)
+│  ├─ skills.py        Agent Skills SKILL.md registry, validation, folder/zip/git import
+│  ├─ tool_registry.py built-in tool specs, risk metadata, allowlist helpers
+│  ├─ characters.py    common character-card JSON/PNG import + JSON export
 │  ├─ vault.py         safe vault paths, FTS5 index, search/read tools
-│  ├─ proposals.py     approval-only edits/new files + private vault git
+│  ├─ proposals.py     approval-only edit/new/append/move/delete + private vault git
 │  ├─ book.py          Build PDF orchestration + template catalog
 │  ├─ library.py       text-first reference library search
 │  └─ voice.py         whisper.cpp STT + TTS adapter
@@ -26,7 +29,8 @@ thoth/
 ├─ book/               build.py, rulebook.sty, general.sty, fonts, watermark, texture
 ├─ library/            ingest.py, index.py, fetch_urls.py
 ├─ companions/         generate.py (Pillow)
-├─ seed_profiles/      starter Markdown profiles
+├─ skills/             built-in Agent Skills-compatible SKILL.md packs
+├─ seed_profiles/      starter Markdown profiles (incl. Roleplay & Scene character card)
 └─ tests/              unittest suite (stdlib + fake model/voice/provider services)
 
 Launchers live in `bin/` (`thoth`, `setup.sh`, `thoth.cmd`/`thoth.ps1`, `setup.ps1`).
@@ -39,20 +43,26 @@ private vault git directory.
 
 `thoth/config.json` is the source config; `THOTH_*` environment variables override common keys
 (`THOTH_VAULT`, `THOTH_PROFILES_DIR`, `THOTH_MODELS_DIR`, `THOTH_STATE_DIR`, `THOTH_PORT`, etc.).
-Paths are user-expanded. The public release will use OS-appropriate app data/config directories
-and a first-run setup wizard (Phase 1).
+Paths are user-expanded. The public release uses OS-appropriate app data/config directories and a
+first-run setup wizard and includes `skills_dir` (default `<vault>/00-system/skills`).
 
 ## APIs (local only)
 
-- `GET /api/health`, `GET /api/status`, `GET /api/models`
-- `GET/POST/PUT/DELETE /api/profiles[...]`
+- `GET /api/health`, `GET /api/status`, `GET /api/models` (includes `model_slots`)
+- `GET/POST/PUT/DELETE /api/profiles[...]`; `GET /api/profiles/<id>/export?format=json|md`
+- `GET /api/skills`, `GET/PUT/DELETE /api/skills/<id>`, `POST /api/skills/import` (`{source}`)
+- `GET /api/tools` (built-in tool registry metadata)
+- `POST /api/characters/import` (`{filename, content_base64}` for JSON/PNG cards)
+- `POST /api/chat/export` — manual Save log (`sessions/YYYY-MM-DD-<profile>-<slug>.md`)
 - `POST /api/model/ensure`
-- `POST /api/chat` (SSE: `start`, `status`, `reasoning`, `delta`, `proposal`, `done`, `error`)
-- `POST /api/reindex`, `GET /api/search`, `GET /api/vault/read`
+- `POST /api/chat` (SSE: `start`, `status`, `reasoning`, `delta`, `proposal`, `done`, `error`);
+  optional `append_target` (first manuscript review turn) or `pending_append`
+  (`{target, original_text}`) for the edit/as-is/cancel follow-up
+- `POST /api/reindex`, `GET /api/search`, `GET /api/vault/read`, `GET /api/vault/markdown`
 - `GET /api/library/docs`, `GET /api/library/read`
 - `GET /api/book/files`, `GET /api/book/recent`, `POST /api/book/build`,
   `GET /api/book/pdf?file=`
-- `POST /api/proposals/<id>/accept|reject`
+- `POST /api/proposals/<id>/accept|reject` (kinds: edit, new_file, append, move, delete)
 - `GET /api/voice/status`, `POST /api/voice/transcribe`, `POST /api/voice/speak`
 - `POST /api/provider/preferences` `{warn_on_vault_send}` — persist provider warning preference
 
@@ -92,7 +102,8 @@ PYTHONPATH=. python3 -m unittest discover -s tests
 The suite uses fake llama-server/voice/provider services and temporary vaults; no model or
 network is needed. Run `python3 tools/release_audit.py` from the repository root to check the
 public tree for disallowed personal data/binaries when preparing a release. Phase 1 tests live in
-`thoth/tests/test_phase1.py`.
+`thoth/tests/test_phase1.py`; Phase 2 tests (skills, tools, cards, Roleplay & Scene, manuscript
+append flows, log export) live in `thoth/tests/test_phase2.py`.
 
 ## Public/private workflow
 
@@ -103,7 +114,7 @@ repository.
 
 ## Roadmap
 
-Phase 0 (current): public scaffold, sanitized core, templates/profiles, audit.
-Phase 1: portable core, setup scripts, model catalog/hardware detection, providers, dependency
-installers. Phase 2: skills/tools registry and profile GUI, character cards, roleplay/scene,
-manuscript editor. Phase 3: desktop v1 parity, docs, release. Phase 4: separate Android track.
+Phase 0: public scaffold, sanitized core, templates/profiles, audit. Phase 1: portable core, setup
+scripts, model catalog/hardware detection, providers, dependency installers. Phase 2 (current):
+skills/tools registry and profile GUI, character cards, Roleplay & Scene, log export, manuscript
+editor. Phase 3: desktop v1 parity, docs, release. Phase 4: separate Android track.

@@ -9,12 +9,14 @@ proposals that are committed to vault git on acceptance.
 Usage:
   python3 server/thothd.py
 """
+import base64
 import json
 import os
 import re
 import sys
 import threading
 import time
+import zipfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,11 +31,16 @@ try:
     from .profiles import ProfileError, ProfileStore
     from .book import BookBuilder, BookError
     from .proposals import ProposalError, ProposalStore
-    from .vault import VaultError, VaultStore
+    from .vault import TEXT_EXTS, VaultError, VaultStore
     from .embeddings import EmbedError, EmbedManager
     from .library import LibraryError, LibraryStore
     from .voice import VoiceError, VoiceService
-    from .tools import tool_status
+    from .tools import tool_status, find_tool
+    from .tool_registry import (TOOLS, TOOL_SPECS, ALL_TOOL_IDS, READ_ONLY_TOOLS,
+                                specs_for, public_tools)
+    from .skills import SkillStore, SkillError
+    from .characters import read_card_bytes, card_to_profile, export_card_json
+    from .profiles import render_profile_text, ProfileStore, ProfileError
 except ImportError:
     from config import load_config, save_config
     from models import (ModelError, ModelManager, is_provider, llm_base_url,
@@ -41,7 +48,7 @@ except ImportError:
     from profiles import ProfileError, ProfileStore
     from book import BookBuilder, BookError
     from proposals import ProposalError, ProposalStore
-    from vault import VaultError, VaultStore
+    from vault import TEXT_EXTS, VaultError, VaultStore
     from embeddings import EmbedError, EmbedManager
     from library import LibraryError, LibraryStore
     from voice import VoiceError, VoiceService
@@ -68,45 +75,6 @@ CSP = ("default-src 'self'; connect-src 'self'; img-src 'self' data:; "
        "style-src 'self' 'unsafe-inline'; script-src 'self'; manifest-src 'self'; "
        "base-uri 'none'; form-action 'self'")
 
-TOOLS = [
-    {"type": "function", "function": {
-        "name": "search_vault",
-        "description": "Search the vault with short keywords; returns [S#] source excerpts.",
-        "parameters": {"type": "object", "properties": {
-            "query": {"type": "string"},
-            "limit": {"type": "integer"},
-        }, "required": ["query"]}}},
-    {"type": "function", "function": {
-        "name": "list_files",
-        "description": "List vault folders and text files.",
-        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}},
-    {"type": "function", "function": {
-        "name": "read_file",
-        "description": "Read vault file lines as source [S#]; use before exact source answers.",
-        "parameters": {"type": "object", "properties": {
-            "path": {"type": "string"},
-            "start_line": {"type": "integer"},
-            "end_line": {"type": "integer"},
-        }, "required": ["path"]}}},
-    {"type": "function", "function": {
-        "name": "propose_edit",
-        "description": "Propose exact replacement (old_text occurs once); user approves; no write.",
-        "parameters": {"type": "object", "properties": {
-            "path": {"type": "string"},
-            "old_text": {"type": "string"},
-            "new_text": {"type": "string"},
-            "reason": {"type": "string"},
-        }, "required": ["path", "old_text", "new_text"]}}},
-    {"type": "function", "function": {
-        "name": "propose_new_file",
-        "description": "Propose new .md file (never overwrites); user approves; no write.",
-        "parameters": {"type": "object", "properties": {
-            "path": {"type": "string"},
-            "content": {"type": "string"},
-            "reason": {"type": "string"},
-        }, "required": ["path", "content"]}}},
-]
-
 TOOL_GUIDANCE = (
     "Use vault tools when a question depends on the user's vault or reference material. "
     "Start with ONE short keyword search, not a full sentence; the top result includes the full "
@@ -130,6 +98,59 @@ def log(*args):
 
 def estimate_tokens(text):
     return max(1, len(text or "") // 4 + 4)
+
+
+CARD_LABELS = {
+    "role": "Role", "appearance": "Appearance / Description", "background": "Background",
+    "personality": "Personality", "voice": "Voice / Speech style", "goals": "Goals / Motivations",
+    "relationships": "Relationships", "boundaries": "Boundaries", "scenario": "Scenario",
+    "first_message": "Opening message", "example_dialogue": "Example dialogue", "pov": "POV",
+    "tense": "Tense", "tone": "Tone / Genre", "content_rating": "Content rating",
+    "prose_style": "Prose style", "agency_rules": "Player agency rules",
+    "continuity_notes": "Continuity notes", "creator_notes": "Creator notes",
+}
+
+
+def profile_system_text(profile, skills=None, append_note=""):
+    """Compose the system prompt from profile body, character card, active skills, notes."""
+    parts = []
+    if profile.get("kind") == "character" and profile.get("card"):
+        lines = ["# Character card"]
+        for key, label in CARD_LABELS.items():
+            val = profile["card"].get(key)
+            if val:
+                lines.append(f"**{label}:** {val}")
+        alt = profile["card"].get("alternate_greetings")
+        if alt:
+            lines.append("**Alternate greetings:** " + " | ".join(alt))
+        tags = profile["card"].get("tags")
+        if tags:
+            lines.append("**Tags:** " + ", ".join(tags))
+        parts.append("\n".join(lines))
+    body = (profile.get("body") or "").strip()
+    if body:
+        parts.append(body)
+    if skills:
+        sk_lines = ["# Active skills"]
+        budget = 6000
+        used = 0
+        for s in skills:
+            body_txt = (s.get("body") or "").strip()
+            if not body_txt:
+                continue
+            entry = f"## {s['name']}\n{s.get('description','')}\n{body_txt}"
+            if used + len(entry) > budget:
+                entry = entry[:max(0, budget - used)]
+            if entry:
+                sk_lines.append(entry)
+                used += len(entry)
+            if used >= budget:
+                break
+        if len(sk_lines) > 1:
+            parts.append("\n\n".join(sk_lines))
+    if append_note:
+        parts.append(append_note)
+    return "\n\n".join(parts).strip()
 
 
 def build_messages(profile, mode, incoming, model_ctx):
@@ -196,8 +217,10 @@ def build_messages(profile, mode, incoming, model_ctx):
 
 class ChatContext:
     """Per-request citation registry and proposals."""
-    def __init__(self, profile_id):
+    def __init__(self, profile_id, allowed_tools=None, pending_append=None):
         self.profile_id = profile_id
+        self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
+        self.pending_append = pending_append
         self.sources = []
         self.by_id = {}
         self.proposals = []
@@ -253,30 +276,250 @@ def combine_search_results(vres, lres, limit):
 
 
 class ToolRunner:
-    def __init__(self, cfg, vault, proposals, library=None):
+    def __init__(self, cfg, vault, proposals, library=None, books=None):
         self.cfg = cfg
         self.vault = vault
         self.proposals = proposals
         self.library = library
+        self.books = books
 
     def run(self, name, args, ctx, emit):
         try:
-            if name == "search_vault":
-                return self._search(args, ctx)
-            if name == "list_files":
-                return self._list(args)
-            if name == "read_file":
-                return self._read(args, ctx)
-            if name == "propose_edit":
-                return self._propose_edit(args, ctx, emit)
-            if name == "propose_new_file":
-                return self._propose_new_file(args, ctx, emit)
-            return f"ERROR: unknown tool '{name}'"
-        except (VaultError, ProposalError, FileNotFoundError) as e:
+            if ctx.allowed_tools is not None and name not in ctx.allowed_tools:
+                return f"ERROR: tool '{name}' is not enabled for this profile or step"
+            dispatch = {
+                "search_vault": lambda: self._search(args, ctx),
+                "list_files": lambda: self._list(args),
+                "read_file": lambda: self._read(args, ctx),
+                "propose_edit": lambda: self._propose_edit(args, ctx, emit),
+                "propose_new_file": lambda: self._propose_new_file(args, ctx, emit),
+                "search_library": lambda: self._search_library(args, ctx),
+                "list_library_docs": lambda: self._list_library_docs(args),
+                "read_library_page": lambda: self._read_library_page(args, ctx),
+                "outline_file": lambda: self._outline_file(args),
+                "read_document": lambda: self._read_document(args, ctx),
+                "propose_move": lambda: self._propose_move(args, ctx, emit),
+                "propose_delete": lambda: self._propose_delete(args, ctx, emit),
+                "propose_append": lambda: self._propose_append(args, ctx, emit),
+                "request_build": lambda: self._request_build(args),
+            }
+            fn = dispatch.get(name)
+            if not fn:
+                return f"ERROR: unknown tool '{name}'"
+            return fn()
+        except (VaultError, ProposalError, FileNotFoundError, BookError, SkillError) as e:
             return f"ERROR: {e}"
         except Exception as e:
             log("tool error", name, repr(e))
             return f"ERROR: tool failed: {e}"
+
+    def _search_library(self, args, ctx):
+        if self.library is None:
+            return "Reference library is not available."
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return "ERROR: query is required"
+        try:
+            limit = max(1, min(int(args.get("limit") or 3), 6))
+        except (TypeError, ValueError):
+            limit = 3
+        try:
+            results = self.library.search(query, limit)
+        except Exception as e:
+            return f"ERROR: library search failed: {e}"
+        if not results:
+            return f"No reference-library matches for '{query}'. Do not invent sources or page numbers."
+        lines = [f"Reference library results for '{query}':", ""]
+        for r in results[:limit]:
+            full = (r.get("text") or r.get("snippet") or "").strip()[:1200]
+            ps = r.get("page_start")
+            pe = r.get("page_end")
+            src = ctx.add_source(r.get("path", ""), None, None, r.get("heading", ""), full,
+                                 source="library", page_start=ps, page_end=pe,
+                                 title=r.get("title", ""))
+            page = f"p.{ps}" + (f"-{pe}" if pe and pe != ps else "") if ps else ""
+            lines.append(f"[{src['id']}] {r.get('title') or r.get('path','')} {page}".strip())
+            lines.append(full)
+            lines.append("")
+        lines.append("Cite the [S#] tags used; use page numbers from library sources.")
+        return "\n".join(lines).strip()
+
+    def _list_library_docs(self, args):
+        if self.library is None:
+            return "Reference library is not available."
+        docs = self.library.docs()
+        if not docs:
+            return "The reference library is empty."
+        lines = ["Reference library documents:"]
+        for d in docs[:100]:
+            lines.append(f"- {d.get('title') or d.get('id')} ({d.get('collection')}, {d.get('pages', 0)} pages) — {d.get('text_rel')}")
+        return "\n".join(lines)
+
+    def _read_library_page(self, args, ctx):
+        if self.library is None:
+            return "Reference library is not available."
+        path = str(args.get("path") or "").strip()
+        if not path:
+            return "ERROR: path is required"
+        try:
+            data = self.library.read_text(path, args.get("start_page"), args.get("end_page"))
+        except FileNotFoundError:
+            return f"ERROR: library document not found: {path}"
+        text = (data.get("text") or "").strip()
+        src = ctx.add_source(data.get("path", path), None, None, "", text[:1000],
+                             source="library", page_start=data.get("start_page"),
+                             page_end=data.get("end_page"), title=data.get("title", ""))
+        return f"[{src['id']}] {data.get('title') or path} pages {data.get('start_page')}-{data.get('end_page')} of {data.get('total_pages')}\n{text[:9000]}"
+
+    def _outline_file(self, args):
+        path = str(args.get("path") or "").strip()
+        if not path:
+            return "ERROR: path is required"
+        target = self.vault.resolve(path, must_exist=True)
+        if not target.is_file():
+            return "ERROR: not a file"
+        if target.suffix.lower() not in TEXT_EXTS:
+            return "ERROR: only text/Markdown files can be outlined"
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        headings = []
+        for i, line in enumerate(lines, 1):
+            m = re.match(r"^(#{1,6})\s+(.*)$", line.strip())
+            if m:
+                headings.append(f"{i}: {'#' * len(m.group(1))} {m.group(2)}")
+        if not headings:
+            return f"No Markdown headings found in {path} ({len(lines)} lines)."
+        return f"Headings in {path}:\n" + "\n".join(headings[:200])
+
+    def _read_document(self, args, ctx):
+        path = str(args.get("path") or "").strip()
+        if not path:
+            return "ERROR: path is required"
+        try:
+            max_chars = max(500, min(int(args.get("max_chars") or 12000), 30000))
+        except (TypeError, ValueError):
+            max_chars = 12000
+        target = self.vault.resolve(path, must_exist=True)
+        if not target.is_file():
+            return "ERROR: not a file"
+        rel = self.vault.relpath(target)
+        suffix = target.suffix.lower()
+        text = ""
+        if suffix in (".md", ".markdown", ".txt", ".rst", ".org", ".tex"):
+            text = target.read_text(encoding="utf-8", errors="replace")
+        elif suffix in (".html", ".htm"):
+            html_text = target.read_text(encoding="utf-8", errors="replace")
+            html_text = re.sub(r"(?is)<(script|style|head).*?</\1>", " ", html_text)
+            text = re.sub(r"(?s)<[^>]+>", " ", html_text)
+            import html as _html
+            text = _html.unescape(re.sub(r"\s+", " ", text)).strip()
+        elif suffix == ".docx":
+            try:
+                with zipfile.ZipFile(target) as zf:
+                    xml = zf.read("word/document.xml").decode("utf-8", errors="replace")
+                xml = xml.replace("</w:p>", "\n")
+                text = re.sub(r"<[^>]+>", "", xml)
+                import html as _html
+                text = _html.unescape(text)
+            except Exception as e:
+                return f"ERROR: could not read DOCX: {e}"
+        elif suffix == ".epub":
+            try:
+                chunks = []
+                with zipfile.ZipFile(target) as zf:
+                    for name in sorted(zf.namelist()):
+                        if name.lower().endswith((".xhtml", ".html", ".htm")):
+                            raw = zf.read(name).decode("utf-8", errors="replace")
+                            raw = re.sub(r"(?is)<(script|style).*?</\1>", " ", raw)
+                            chunks.append(re.sub(r"(?s)<[^>]+>", " ", raw))
+                import html as _html
+                text = _html.unescape("\n\n".join(chunks))
+            except Exception as e:
+                return f"ERROR: could not read EPUB: {e}"
+        elif suffix == ".pdf":
+            pdftotext = find_tool(self.cfg, "pdftotext", "pdftotext_bin")
+            if not pdftotext:
+                return "ERROR: PDF text extraction needs pdftotext (poppler) installed (run thoth setup)"
+            import subprocess
+            try:
+                res = subprocess.run([pdftotext, "-layout", str(target), "-"],
+                                     capture_output=True, text=True, timeout=60)
+                if res.returncode != 0:
+                    return "ERROR: pdftotext failed: " + (res.stderr or res.stdout)[:200]
+                text = res.stdout
+            except Exception as e:
+                return f"ERROR: could not read PDF: {e}"
+        else:
+            return f"ERROR: unsupported document type: {suffix or 'unknown'}"
+        text = text.strip()
+        if not text:
+            return f"No readable text found in {rel}."
+        src = ctx.add_source(rel, 1, max(1, text.count("\n") + 1), "", text[:1000])
+        return f"[{src['id']}] {rel} ({len(text)} chars)\n" + text[:max_chars]
+
+    def _propose_move(self, args, ctx, emit):
+        proposal = self.proposals.create(
+            "move", args.get("path", ""), new_path=args.get("new_path", ""),
+            reason=args.get("reason", ""), profile_id=ctx.profile_id,
+        )
+        pub = self.proposals.public(proposal)
+        ctx.register_proposal(pub)
+        emit({"type": "proposal", "proposal": pub})
+        return (f"Move proposal {pub['id']} created for {pub['path']} -> {pub.get('new_path')}. "
+                "It is pending the user's approval; do not claim it happened.")
+
+    def _propose_delete(self, args, ctx, emit):
+        proposal = self.proposals.create(
+            "delete", args.get("path", ""), reason=args.get("reason", ""),
+            profile_id=ctx.profile_id,
+        )
+        pub = self.proposals.public(proposal)
+        ctx.register_proposal(pub)
+        emit({"type": "proposal", "proposal": pub})
+        return (f"Delete proposal {pub['id']} created for {pub['path']}. "
+                "It is pending the user's approval; do not claim it happened.")
+
+    def _propose_append(self, args, ctx, emit):
+        use_original = bool(args.get("use_original"))
+        target = args.get("path") or ""
+        if use_original:
+            if not ctx.pending_append:
+                return "ERROR: no pending append passage is available"
+            target = ctx.pending_append["target"]
+            text = ctx.pending_append["original_text"]
+            source = "original"
+        else:
+            text = args.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return "ERROR: text is required for propose_append"
+            if ctx.pending_append:
+                if target and target != ctx.pending_append["target"]:
+                    return ("ERROR: append target must match the working document "
+                            f"'{ctx.pending_append['target']}'")
+                target = ctx.pending_append["target"]
+            source = args.get("source") or "edited"
+        if not target:
+            return "ERROR: path is required"
+        proposal = self.proposals.create(
+            "append", target, text=text, source=source,
+            reason=args.get("reason", ""), profile_id=ctx.profile_id,
+        )
+        pub = self.proposals.public(proposal)
+        ctx.register_proposal(pub)
+        emit({"type": "proposal", "proposal": pub})
+        label = "original passage unchanged" if source == "original" else "proposed text"
+        return (f"Append proposal {pub['id']} created for {pub['path']} ({label}). "
+                "It is pending the user's approval; do not claim the file has changed.")
+
+    def _request_build(self, args):
+        if self.books is None:
+            return "ERROR: PDF building is not available"
+        path = str(args.get("path") or "").strip()
+        if not path:
+            return "ERROR: path is required"
+        template = str(args.get("template") or "rulebook").strip().lower()
+        res = self.books.build(path, template=template)
+        return (f"Built {res.get('filename')} with the {res.get('template')} template "
+                f"({res.get('pages')} pages).")
 
     def _search(self, args, ctx):
         query = str(args.get("query") or "").strip()
@@ -407,6 +650,7 @@ class ThothHandler(BaseHTTPRequestHandler):
     embed = None
     library = None
     voice = None
+    skills = None
 
     def log_message(self, fmt, *args):
         if os.environ.get("THOTH_DEBUG"):
@@ -474,6 +718,7 @@ class ThothHandler(BaseHTTPRequestHandler):
                 status.update({
                     "provider": provider_public(self.cfg),
                     "tools": tool_status(self.cfg),
+                    "skills": self.skills.list() if self.skills else [],
                     "version": VERSION,
                     "profiles_dir": self.cfg["profiles_dir"],
                     "vault": self.cfg["vault"],
@@ -487,10 +732,35 @@ class ThothHandler(BaseHTTPRequestHandler):
                 return self.send_json(200, status)
             if path == "/api/models":
                 st = self.manager.status()
-                return self.send_json(200, {"models": st["models"], "current": st["model_id"]})
+                return self.send_json(200, {"models": st["models"], "current": st["model_id"],
+                                            "model_slots": self.cfg.get("model_slots") or {}})
             if path == "/api/profiles":
                 return self.send_json(200, {"profiles": self.profiles.list(),
                                             "default_profile": self.profiles.default_id()})
+            if path == "/api/skills":
+                return self.send_json(200, {"skills": self.skills.list()})
+            if path.startswith("/api/skills/"):
+                sid = urllib.parse.unquote(path[len("/api/skills/"):])
+                sk = self.skills.get(sid)
+                return self.send_json(200, {
+                    "id": sk["id"], "name": sk["name"], "description": sk["description"],
+                    "source": sk["source"], "allowed_tools": sk["allowed_tools"],
+                    "license": sk["license"], "compatibility": sk["compatibility"],
+                    "metadata": sk["metadata"], "body": sk["body"],
+                })
+            if path == "/api/tools":
+                return self.send_json(200, {"tools": public_tools()})
+            if path.startswith("/api/profiles/") and path.endswith("/export"):
+                pid = urllib.parse.unquote(path[len("/api/profiles/"):-len("/export")])
+                prof = self.profiles.get(pid)
+                fmt = (qs.get("format") or ["json"])[0].lower()
+                if fmt == "md":
+                    content = render_profile_text(prof)
+                    filename = f"{pid}.md"
+                else:
+                    content = export_card_json(prof)
+                    filename = f"{pid}-card.json"
+                return self.send_json(200, {"filename": filename, "content": content, "format": fmt})
             if path.startswith("/api/profiles/"):
                 pid = urllib.parse.unquote(path[len("/api/profiles/"):])
                 prof = self.profiles.get(pid)
@@ -521,6 +791,8 @@ class ThothHandler(BaseHTTPRequestHandler):
                 end = (qs.get("end_page") or [None])[0]
                 data = self.library.read_text(rel, start, end)
                 return self.send_json(200, data)
+            if path == "/api/vault/markdown":
+                return self.send_json(200, {"files": self.vault.list_markdown_writable()})
             if path == "/api/vault/read":
                 rel = (qs.get("path") or [""])[0]
                 start = (qs.get("start") or [None])[0]
@@ -588,6 +860,26 @@ class ThothHandler(BaseHTTPRequestHandler):
                 except Exception as e:
                     log("provider prefs save failed:", repr(e))
                 return self.send_json(200, {"ok": True, "provider": provider_public(self.cfg)})
+            if path == "/api/skills/import":
+                imported = self.skills.import_source(data.get("source"))
+                return self.send_json(200, {"ok": True, "imported": imported, "skills": self.skills.list()})
+            if path == "/api/skills":
+                sid = str(data.get("name") or data.get("id") or "").strip().lower()
+                sk = self.skills.save(sid, data)
+                return self.send_json(201, {"ok": True, "skill": {k: sk[k] for k in (
+                    "id", "name", "description", "source", "allowed_tools", "body")}})
+            if path == "/api/characters/import":
+                raw = data.get("content_base64") or ""
+                try:
+                    raw_bytes = base64.b64decode(raw, validate=True)
+                except Exception:
+                    raise ValueError("invalid base64 upload")
+                card = read_card_bytes(data.get("filename", ""), raw_bytes)
+                prof_data = card_to_profile(card, self.cfg)
+                prof = self.profiles.create(prof_data)
+                return self.send_json(201, self._profile_out(prof))
+            if path == "/api/chat/export":
+                return self.send_json(200, self._export_chat(data))
             if path == "/api/profiles":
                 prof = self.profiles.create(self._profile_in(data))
                 return self.send_json(201, self._profile_out(prof))
@@ -638,6 +930,13 @@ class ThothHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if path.startswith("/api/skills/"):
+                sid = urllib.parse.unquote(path[len("/api/skills/"):])
+                data = self.read_json()
+                data["name"] = sid
+                sk = self.skills.save(sid, data)
+                return self.send_json(200, {"ok": True, "skill": {k: sk[k] for k in (
+                    "id", "name", "description", "source", "allowed_tools", "body")}})
             if not path.startswith("/api/profiles/"):
                 return self.send_error_json(404, "not found")
             pid = urllib.parse.unquote(path[len("/api/profiles/"):])
@@ -658,6 +957,10 @@ class ThothHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
+            if path.startswith("/api/skills/"):
+                sid = urllib.parse.unquote(path[len("/api/skills/"):])
+                self.skills.delete(sid)
+                return self.send_json(200, {"ok": True})
             if not path.startswith("/api/profiles/"):
                 return self.send_error_json(404, "not found")
             pid = urllib.parse.unquote(path[len("/api/profiles/"):])
@@ -675,7 +978,8 @@ class ThothHandler(BaseHTTPRequestHandler):
     @staticmethod
     def _profile_in(data):
         allowed = ("name", "description", "model", "temperature", "top_p",
-                   "max_tokens", "context", "enable_thinking")
+                   "max_tokens", "context", "enable_thinking", "kind", "skills",
+                   "tools", "card")
         out = {k: data[k] for k in allowed if k in data}
         if "system_prompt" in data:
             out["body"] = data.get("system_prompt") or ""
@@ -696,6 +1000,10 @@ class ThothHandler(BaseHTTPRequestHandler):
             "max_tokens": prof.get("max_tokens", 1200),
             "context": prof.get("context", 16384),
             "enable_thinking": bool(prof.get("enable_thinking", False)),
+            "kind": prof.get("kind", "assistant"),
+            "skills": prof.get("skills") or [],
+            "tools": prof.get("tools"),
+            "card": prof.get("card") or {},
             "system_prompt": prof.get("body", ""),
         }
 
@@ -726,15 +1034,70 @@ class ThothHandler(BaseHTTPRequestHandler):
         if not isinstance(profile_id, str) or not profile_id:
             raise ProfileError("profile_id is required")
         profile = self.profiles.get(profile_id)
+
+        # Optional manuscript-editor append context
+        pending_append = None
+        append_phase = None
+        incoming = data.get("messages")
+        raw_target = data.get("append_target")
+        raw_pending = data.get("pending_append")
+        if raw_target:
+            rel, original = self._resolve_append_context(raw_target, incoming, raw_pending)
+            pending_append = {"target": rel, "original_text": original}
+            append_phase = "review"
+        elif isinstance(raw_pending, dict) and raw_pending.get("target") and raw_pending.get("original_text"):
+            rel, original = self._resolve_append_context(raw_pending.get("target"), None, raw_pending)
+            if not isinstance(raw_pending.get("original_text"), str) or not raw_pending["original_text"].strip():
+                raise ProfileError("pending append original_text is required")
+            pending_append = {"target": rel, "original_text": raw_pending["original_text"]}
+            append_phase = "followup"
+
         model_ref = profile.get("model")
         model_id = resolve_model_id(self.cfg, model_ref)
         model = self.manager.model_info(model_id)
         model_ctx = min(int(model.get("context", 16384)),
                         int(profile.get("context", 16384)))
         if is_provider(self.cfg):
-            model_ctx = min(int(self.cfg.get("provider", {}).get("context", model_ctx) or model_ctx),
+            model_ctx = min(int((self.cfg.get("provider") or {}).get("context", model_ctx) or model_ctx),
                             int(profile.get("context", 16384)))
-        messages, trimmed = build_messages(profile, mode, data.get("messages"), model_ctx)
+
+        active_skills = self.skills.body_for(profile.get("skills") or []) if self.skills else []
+        if profile.get("tools") is None:
+            allowed = set(ALL_TOOL_IDS)
+        else:
+            allowed = set(profile.get("tools") or []) & ALL_TOOL_IDS
+        for sk in active_skills:
+            if sk.get("allowed_tools"):
+                allowed &= set(sk["allowed_tools"])
+        if append_phase == "review":
+            allowed &= READ_ONLY_TOOLS
+        elif append_phase == "followup":
+            allowed &= (READ_ONLY_TOOLS | {"propose_append"})
+
+        append_note = ""
+        if pending_append and append_phase == "review":
+            append_note = (
+                "The user flagged the following passage for possible appending to the end of the "
+                f"document `{pending_append['target']}`. Follow the manuscript-editor skill workflow: "
+                "review spelling/grammar/punctuation/typos, do NOT call any write or proposal tool on "
+                "this turn, give a brief statement of the number/severity of pure mechanical errors, "
+                "and ask whether the user wants suggested edits and an append proposal or wants the "
+                "passage appended exactly as written. Original passage (immutable):\n---\n"
+                + pending_append["original_text"] + "\n---"
+            )
+        elif pending_append and append_phase == "followup":
+            append_note = (
+                f"Pending append review for the document `{pending_append['target']}`. "
+                "Original passage (immutable):\n---\n" + pending_append["original_text"] + "\n---\n"
+                "If the user accepts edits, show a concise summary and call propose_append with the "
+                "edited text. If the user declines edits or asks to add it as-is, call propose_append "
+                "with use_original=true so the exact original passage is appended unchanged. If the "
+                "user cancels or says not to add it, do not call any proposal tool."
+            )
+
+        prompt_profile = dict(profile)
+        prompt_profile["body"] = profile_system_text(profile, active_skills, append_note)
+        messages, trimmed = build_messages(prompt_profile, mode, incoming, model_ctx)
         messages[0]["content"] = messages[0]["content"].rstrip() + "\n\n" + TOOL_GUIDANCE
         max_tokens = int(profile.get("max_tokens", 1200))
         temperature = float(profile.get("temperature", 0.7))
@@ -742,9 +1105,10 @@ class ThothHandler(BaseHTTPRequestHandler):
         thinking = bool(profile.get("enable_thinking", False))
 
         self._start_sse()
-        ctx = ChatContext(profile_id)
+        ctx = ChatContext(profile_id, allowed_tools=allowed, pending_append=pending_append)
         self._sse({"type": "start", "profile_id": profile_id, "profile_name": profile["name"],
-                   "model": model_id, "mode": mode, "trimmed": trimmed, "tools": True})
+                   "model": model_id, "mode": mode, "trimmed": trimmed, "tools": True,
+                   "append_phase": append_phase})
         try:
             status = self.manager.ensure(model_id, on_status=lambda m: self._sse({"type": "status", "message": m}))
             alias = status.get("alias") or model["file"]
@@ -752,7 +1116,7 @@ class ThothHandler(BaseHTTPRequestHandler):
                 self._sse({"type": "status", "message": "older history trimmed to fit context"})
             self._sse({"type": "status", "message": "thinking..."})
             result = self._run_agent(alias, messages, profile, ctx, model_ctx, max_tokens,
-                                      temperature, top_p, thinking)
+                                      temperature, top_p, thinking, allowed)
             if result is None:
                 return
             self._finish_answer(result, ctx)
@@ -767,8 +1131,93 @@ class ThothHandler(BaseHTTPRequestHandler):
             except ClientGone:
                 pass
 
+    def _resolve_append_context(self, target, incoming, pending_raw):
+        if not isinstance(target, str) or not target.strip():
+            raise ProfileError("append target path is required")
+        try:
+            path = self.vault.resolve(target.strip(), must_exist=True, for_write=True)
+        except FileNotFoundError:
+            raise ProfileError(f"append target not found: {target}")
+        if not path.is_file() or path.suffix.lower() not in (".md", ".markdown"):
+            raise ProfileError("append target must be an existing Markdown file")
+        rel = self.vault.relpath(path)
+        original = ""
+        if isinstance(pending_raw, dict) and isinstance(pending_raw.get("original_text"), str):
+            original = pending_raw["original_text"]
+        elif isinstance(incoming, list):
+            for m in reversed(incoming):
+                if isinstance(m, dict) and m.get("role") == "user" and isinstance(m.get("content"), str):
+                    original = m["content"]
+                    break
+        if not original or not original.strip():
+            raise ProfileError("append passage is required")
+        return rel, original
+
+    def _export_chat(self, data):
+        profile_id = data.get("profile_id")
+        profile = self.profiles.get(profile_id)
+        msgs = data.get("messages")
+        if not isinstance(msgs, list):
+            raise ProfileError("messages must be a list")
+        clean = []
+        for m in msgs:
+            if not isinstance(m, dict):
+                continue
+            role = m.get("role")
+            content = m.get("content")
+            if role not in ("user", "assistant") or not isinstance(content, str) or not content.strip():
+                continue
+            clean.append((role, content.rstrip()))
+        if not clean:
+            raise ProfileError("nothing to save yet")
+        mode = str(data.get("mode") or "chat")
+        model_ref = profile.get("model", "")
+        model_id = resolve_model_id(self.cfg, model_ref)
+        title = str(data.get("title") or (profile.get("name", "Session") + " session")).strip()
+        slug_src = str(data.get("slug") or (clean[0][1] if clean else title))
+        slug = re.sub(r"[^a-z0-9]+", "-", slug_src.lower()).strip("-")[:40] or "session"
+        base = f"{time.strftime('%Y-%m-%d')}-{profile_id}-{slug}"
+        rel = f"sessions/{base}.md"
+        n = 2
+        while (self.vault.root / rel).exists():
+            rel = f"sessions/{base}-{n}.md"
+            n += 1
+        target = self.vault.resolve(rel, for_write=True)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lines = ["---", f"title: {json.dumps(title, ensure_ascii=False)}",
+                 f"profile: {profile_id}", f"profile_name: {json.dumps(profile.get('name',''), ensure_ascii=False)}",
+                 f"kind: {profile.get('kind','assistant')}", f"model: {json.dumps(model_id, ensure_ascii=False)}",
+                 f"mode: {mode}", f"date: {time.strftime('%Y-%m-%d %H:%M:%S')}"]
+        skills = profile.get("skills") or []
+        if skills:
+            lines.append("skills: " + json.dumps(skills))
+        lines.append("---")
+        lines.append("")
+        lines.append(f"# {title}")
+        lines.append("")
+        for role, content in clean:
+            lines.append(f"## {'User' if role == 'user' else 'Assistant'}")
+            lines.append("")
+            lines.append(content)
+            lines.append("")
+        text = "\n".join(lines).rstrip() + "\n"
+        tmp = target.with_name(target.name + ".thoth.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(target)
+        commit = None
+        try:
+            commit = self.proposals._commit(rel, f"Thoth: save session log {rel}")
+        except Exception as e:
+            log("session log git commit failed:", repr(e))
+        try:
+            self.vault.update_file_index(rel)
+        except Exception:
+            pass
+        return {"ok": True, "path": rel, "filename": target.name, "title": title,
+                "commit": commit, "messages": len(clean)}
+
     def _run_agent(self, alias, messages, profile, ctx, model_ctx, max_tokens,
-                   temperature, top_p, thinking):
+                   temperature, top_p, thinking, allowed_tools=None):
         """Run completion + tool rounds. Returns result dict or None if cut short."""
         t0 = time.monotonic()
         answer_parts = []
@@ -789,7 +1238,8 @@ class ThothHandler(BaseHTTPRequestHandler):
                     messages.pop(idx)
                     est = sum(estimate_tokens(m.get("content") or "") for m in messages)
             r = self._stream_round(alias, messages, temperature, top_p, max_tokens,
-                                   thinking, first_token_at, allow_tools=True)
+                                   thinking, first_token_at, allow_tools=True,
+                                   allowed_tools=allowed_tools)
             if r is None:
                 return None
             content = r["content"]
@@ -830,7 +1280,8 @@ class ThothHandler(BaseHTTPRequestHandler):
             self._sse({"type": "status", "message": "answering with sources retrieved..."})
             messages.append({"role": "user", "content": "Answer now using the sources already retrieved. Do not call more tools."})
             r = self._stream_round(alias, messages, temperature, top_p, max_tokens,
-                                   thinking, first_token_at, allow_tools=False)
+                                   thinking, first_token_at, allow_tools=False,
+                                   allowed_tools=allowed_tools)
             if r is None:
                 return None
             if r["content"]:
@@ -855,7 +1306,7 @@ class ThothHandler(BaseHTTPRequestHandler):
         }
 
     def _stream_round(self, alias, messages, temperature, top_p, max_tokens, thinking,
-                      outer_first_token_at, allow_tools=True):
+                      outer_first_token_at, allow_tools=True, allowed_tools=None):
         """One streamed completion with tools. Returns content/tool_calls or None."""
         url = llm_base_url(self.cfg) + "/v1/chat/completions"
         provider = is_provider(self.cfg)
@@ -870,7 +1321,7 @@ class ThothHandler(BaseHTTPRequestHandler):
         if not provider:
             body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
         if allow_tools:
-            body["tools"] = TOOLS
+            body["tools"] = specs_for(allowed_tools) if allowed_tools is not None else TOOLS
         req = urllib.request.Request(
             url, data=json.dumps(body).encode("utf-8"),
             headers=llm_headers(self.cfg),
@@ -1023,13 +1474,14 @@ def make_server(cfg=None, host=None, port=None):
     proposals = ProposalStore(cfg, vault)
     embed = EmbedManager(cfg)
     library = LibraryStore(cfg, embed)
-    tools = ToolRunner(cfg, vault, proposals, library)
     books = BookBuilder(cfg, vault)
+    skills = SkillStore(cfg)
+    tools = ToolRunner(cfg, vault, proposals, library, books)
     voice = VoiceService(cfg)
     handler = type("BoundThothHandler", (ThothHandler,), {
         "cfg": cfg, "profiles": store, "manager": manager,
         "vault": vault, "proposals": proposals, "tools": tools, "books": books,
-        "embed": embed, "library": library, "voice": voice,
+        "embed": embed, "library": library, "voice": voice, "skills": skills,
     })
     srv = ThreadingHTTPServer((host or cfg["host"], int(port if port is not None else cfg["port"])), handler)
     srv.daemon_threads = True

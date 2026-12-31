@@ -136,6 +136,35 @@ class VaultStore:
             "text": "\n".join(lines[start - 1:end]),
         }
 
+    def list_markdown_writable(self, limit=500):
+        """Return existing writable Markdown files for working-document pickers."""
+        out = []
+        root = self.root
+        if not root.is_dir():
+            return out
+        for dirpath, dirnames, filenames in os.walk(root):
+            rel_dir = os.path.relpath(dirpath, root)
+            rel_dir = "" if rel_dir == "." else rel_dir.replace(os.sep, "/")
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and d not in EXCLUDE_DIR_NAMES
+                and d not in PROTECTED_WRITE_PARTS and d != "originals"
+                and not self._excluded(f"{rel_dir}/{d}" if rel_dir else d)
+            )
+            for fn in sorted(filenames):
+                if fn.startswith("."):
+                    continue
+                p = Path(dirpath) / fn
+                if p.suffix.lower() not in (".md", ".markdown"):
+                    continue
+                rel = f"{rel_dir}/{fn}" if rel_dir else fn
+                if self._excluded(rel):
+                    continue
+                out.append(rel)
+                if len(out) >= limit:
+                    return sorted(out, key=str.lower)
+        return sorted(out, key=str.lower)
+
     # ---- indexing ---------------------------------------------------------
     def _excluded(self, rel):
         for pref in self.exclude_prefixes:

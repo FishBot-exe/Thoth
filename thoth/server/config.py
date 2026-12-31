@@ -100,10 +100,14 @@ def load_config(path=None):
     cfg.setdefault("model_slots", {}) or cfg.__setitem__("model_slots", {})
     cfg.setdefault("models", {})
 
-    for key in ("vault", "profiles_dir", "models_dir", "tools_dir", "logs_dir", "llama_bin",
-                "state_dir", "cache_dir", "runtime_dir", "data_dir", "index_path",
+    if not cfg.get("skills_dir") and cfg.get("vault"):
+        cfg["skills_dir"] = str(Path(cfg["vault"]) / "00-system" / "skills")
+    if not cfg.get("piper_model") and cfg.get("models_dir"):
+        cfg["piper_model"] = str(Path(cfg["models_dir"]) / "en_US-lessac-medium.onnx")
+    for key in ("vault", "profiles_dir", "skills_dir", "models_dir", "tools_dir", "logs_dir",
+                "llama_bin", "state_dir", "cache_dir", "runtime_dir", "data_dir", "index_path",
                 "book_output_dir", "git_dir", "library_dir", "whisper_model", "whisper_bin",
-                "ffmpeg_bin", "tts_bin"):
+                "ffmpeg_bin", "tts_bin", "piper_model", "pandoc_bin", "tectonic_bin"):
         if key in cfg:
             cfg[key] = _expand(cfg.get(key, ""))
     cfg["voice_enabled"] = str(cfg.get("voice_enabled", True)).lower() not in ("0", "false", "no", "off")

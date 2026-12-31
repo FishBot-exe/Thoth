@@ -54,6 +54,7 @@ def default_config_values():
         "llama_url": "http://127.0.0.1:8080",
         "vault": str(vault),
         "profiles_dir": str(vault / "00-system" / "profiles"),
+        "skills_dir": str(vault / "00-system" / "skills"),
         "models_dir": str(data / "models"),
         "tools_dir": str(data / "tools"),
         "logs_dir": str(data / "logs"),

@@ -2,6 +2,8 @@
 name: General Assistant
 description: Conservative, concise assistant with vault tools and approval-only edits.
 model: default
+kind: assistant
+skills: ["research-citations"]
 temperature: 0.5
 top_p: 0.9
 max_tokens: 900

@@ -1,22 +1,27 @@
-"""Markdown profile files stored in the vault.
+"""Markdown profile and character-card files stored in the vault.
 
-Each profile is one Markdown file in ``profiles_dir`` (default
-``~/vault/00-system/profiles``)::
+Each profile is one Markdown file in ``profiles_dir`` (normally
+``<vault>/00-system/profiles``)::
 
     ---
     name: Writer
     description: ...
-    model: qwen35-abliterated
+    model: default
     temperature: 0.7
     top_p: 0.9
     max_tokens: 1200
     context: 16384
     enable_thinking: false
+    kind: assistant
+    skills: ["research-citations"]
+    tools: ["search_vault", "read_file"]
     ---
     System prompt / personality goes here.
 
-The filename stem is the profile id. Files are editable in Obsidian and in the
-web app's profile editor. No YAML library is required.
+Character cards use the same file and editor with ``kind: character`` and card
+fields (role, appearance, personality, scenario, first_message, ...).
+The filename stem is the profile id. Files are editable in Obsidian and the
+web app; no external YAML library is required.
 """
 import json
 import re
@@ -27,8 +32,15 @@ from pathlib import Path
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 FRONT_KEYS = [
     "name", "description", "model", "temperature", "top_p",
-    "max_tokens", "context", "enable_thinking",
+    "max_tokens", "context", "enable_thinking", "kind", "skills", "tools",
 ]
+CARD_KEYS = [
+    "role", "appearance", "background", "personality", "voice", "goals",
+    "relationships", "boundaries", "scenario", "first_message", "example_dialogue",
+    "pov", "tense", "tone", "content_rating", "prose_style", "agency_rules",
+    "continuity_notes", "tags", "alternate_greetings", "creator_notes",
+]
+CARD_LIST_KEYS = {"tags", "alternate_greetings"}
 DEFAULTS = {
     "name": "Untitled profile",
     "description": "",
@@ -38,6 +50,9 @@ DEFAULTS = {
     "max_tokens": 1200,
     "context": 16384,
     "enable_thinking": False,
+    "kind": "assistant",
+    "skills": [],
+    "tools": None,
 }
 
 
@@ -73,13 +88,26 @@ def _parse_scalar(raw):
     return raw
 
 
+def _parse_inline_value(raw):
+    if raw.startswith("[") and raw.endswith("]"):
+        try:
+            val = json.loads(raw)
+            if isinstance(val, list):
+                return val
+        except Exception:
+            pass
+        inner = raw[1:-1].strip()
+        return [_parse_scalar(x) for x in inner.split(",")] if inner else []
+    return _parse_scalar(raw)
+
+
 def _render_scalar(value):
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
     text = "" if value is None else str(value)
-    if re.fullmatch(r"[A-Za-z0-9 _.,()/+@;%-]*", text) and text.strip() == text \
+    if re.fullmatch(r"[A-Za-z0-9 _.,()/+@;%:-]*", text) and text.strip() == text \
             and text.lower() not in ("true", "false", "yes", "no", "on", "off", "null", "~") \
             and not re.fullmatch(r"-?\d+(\.\d+)?", text) and text != "":
         return text
@@ -99,32 +127,133 @@ def parse_profile_text(text):
             if rest.startswith("\n"):
                 rest = rest[1:]
             body = rest
-            for line in header.splitlines():
-                if not line.strip() or line.lstrip().startswith("#"):
-                    continue
-                if ":" not in line:
+            lines = header.splitlines()
+            i = 0
+            while i < len(lines):
+                line = lines[i]
+                if not line.strip() or line.lstrip().startswith("#") or ":" not in line:
+                    i += 1
                     continue
                 key, raw = line.split(":", 1)
                 key = key.strip()
-                if key:
-                    front[key] = _parse_scalar(raw)
+                raw = raw.strip()
+                if not key:
+                    i += 1
+                    continue
+                if raw in ("|", "|-", ">", ">-"):
+                    style = raw[0]
+                    i += 1
+                    block = []
+                    while i < len(lines):
+                        nxt = lines[i]
+                        if nxt.strip() == "":
+                            block.append("")
+                            i += 1
+                            continue
+                        if not (nxt.startswith(" ") or nxt.startswith("\t")):
+                            break
+                        block.append(nxt)
+                        i += 1
+                    nonempty = [b for b in block if b.strip()]
+                    indent = min((len(b) - len(b.lstrip(" \t")) for b in nonempty), default=0)
+                    stripped = [b[indent:] if len(b) >= indent else "" for b in block]
+                    while stripped and stripped[-1] == "":
+                        stripped.pop()
+                    front[key] = "\n".join(stripped) if style == "|" else " ".join(
+                        b.strip() for b in stripped if b.strip())
+                    continue
+                if raw == "":
+                    j = i + 1
+                    items = []
+                    block = []
+                    while j < len(lines):
+                        nxt = lines[j]
+                        if not nxt.strip():
+                            j += 1
+                            continue
+                        if nxt.startswith((" ", "\t")):
+                            m = re.match(r"^\s*-\s+(.*)$", nxt)
+                            if m:
+                                items.append(_parse_scalar(m.group(1)))
+                            else:
+                                block.append(nxt.strip())
+                            j += 1
+                            continue
+                        break
+                    if items:
+                        front[key] = items
+                    elif block:
+                        front[key] = "\n".join(block)
+                    else:
+                        front[key] = ""
+                    i = j
+                    continue
+                front[key] = _parse_inline_value(raw)
+                i += 1
     return front, body
+
+
+def _render_block(key, text):
+    lines = [f"{key}: |"]
+    for ln in str(text).rstrip("\n").splitlines():
+        lines.append("  " + ln)
+    return lines
 
 
 def render_profile_text(profile):
     data = dict(profile)
     body = data.pop("body", "")
     extras = data.pop("extras", None) or {}
+    card = data.pop("card", None) or {}
     lines = ["---"]
-    for key in FRONT_KEYS:
-        if key in data:
+    for key in ("name", "description", "model", "temperature", "top_p",
+                "max_tokens", "context", "enable_thinking"):
+        if key in data and data[key] is not None:
             lines.append(f"{key}: {_render_scalar(data[key])}")
+    kind = data.get("kind") or "assistant"
+    lines.append(f"kind: {_render_scalar(kind)}")
+    skills = data.get("skills")
+    if skills:
+        lines.append("skills: " + json.dumps(list(skills), ensure_ascii=False))
+    if "tools" in data and data.get("tools") is not None:
+        lines.append("tools: " + json.dumps(list(data["tools"]), ensure_ascii=False))
+    for key in CARD_KEYS:
+        val = card.get(key)
+        if val is None or val == "" or val == []:
+            continue
+        if isinstance(val, list):
+            lines.append(f"{key}: " + json.dumps([str(x) for x in val], ensure_ascii=False))
+        elif isinstance(val, str) and ("\n" in val or len(val) > 120):
+            lines.extend(_render_block(key, val))
+        else:
+            lines.append(f"{key}: {_render_scalar(val)}")
     for key in sorted(extras):
-        if key not in FRONT_KEYS and key not in ("id", "body"):
+        if key not in FRONT_KEYS and key not in CARD_KEYS and key not in ("id", "body"):
             lines.append(f"{key}: {_render_scalar(extras[key])}")
     lines.append("---")
-    body = body.rstrip("\n")
+    body = (body or "").rstrip("\n")
     return "\n".join(lines) + "\n" + body + ("\n" if body else "")
+
+
+def _clean_id_list(val, field):
+    if val is None:
+        return [] if field == "skills" else None
+    if isinstance(val, str):
+        val = [x for x in re.split(r"[\s,]+", val.strip()) if x]
+    if not isinstance(val, list):
+        raise ProfileError(f"{field} must be a list")
+    out = []
+    for item in val:
+        s = str(item).strip()
+        if not s:
+            continue
+        if len(s) > 64 or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", s):
+            raise ProfileError(f"{field} entries must be lowercase ids")
+        if s not in out:
+            out.append(s)
+    if len(out) > 80:
+        raise ProfileError(f"{field} has too many entries")
+    return out
 
 
 def validate_profile(profile, cfg, partial=False):
@@ -137,6 +266,8 @@ def validate_profile(profile, cfg, partial=False):
         "model": default_model,
     }
     for key in FRONT_KEYS:
+        if key in ("skills", "tools"):
+            continue
         val = profile.get(key, defaults.get(key))
         if key in ("name", "description"):
             if val is None:
@@ -184,7 +315,14 @@ def validate_profile(profile, cfg, partial=False):
             if isinstance(val, str):
                 val = val.strip().lower() in ("true", "yes", "on", "1")
             val = bool(val)
+        elif key == "kind":
+            val = str(val or "assistant").strip().lower()
+            if val not in ("assistant", "character"):
+                raise ProfileError("kind must be assistant or character")
         out[key] = val
+
+    out["skills"] = _clean_id_list(profile.get("skills"), "skills")
+    out["tools"] = _clean_id_list(profile.get("tools"), "tools")
 
     if not out["name"]:
         raise ProfileError("name is required")
@@ -202,6 +340,35 @@ def validate_profile(profile, cfg, partial=False):
         raise ProfileError("system prompt is too long (max 20000 chars)")
     out["body"] = body.strip("\n") + ("\n" if body.strip() else "")
 
+    card_in = profile.get("card") if isinstance(profile.get("card"), dict) else {}
+    # allow card keys at top level too (useful for imports/tests)
+    for key in CARD_KEYS:
+        if key in profile and key not in card_in:
+            card_in[key] = profile.get(key)
+    card = {}
+    for key in CARD_KEYS:
+        if key not in card_in:
+            continue
+        val = card_in.get(key)
+        if key in CARD_LIST_KEYS:
+            if val is None or val == "":
+                continue
+            if isinstance(val, str):
+                val = [x.strip() for x in val.split(",") if x.strip()]
+            if not isinstance(val, list):
+                raise ProfileError(f"card.{key} must be a list")
+            card[key] = [str(x).strip() for x in val if str(x).strip()]
+        else:
+            if val is None:
+                continue
+            if not isinstance(val, str):
+                val = str(val)
+            if len(val) > 20000:
+                raise ProfileError(f"card.{key} is too long (max 20000 chars)")
+            if val.strip():
+                card[key] = val.strip("\n")
+    out["card"] = card
+
     extras = profile.get("extras") or {}
     if isinstance(extras, dict):
         out["extras"] = extras
@@ -217,16 +384,24 @@ def slugify(name):
 def profile_from_file(path, cfg):
     text = Path(path).read_text(encoding="utf-8")
     front, body = parse_profile_text(text)
-    extras = {k: v for k, v in front.items() if k not in FRONT_KEYS}
-    data = {k: front.get(k, DEFAULTS.get(k)) for k in FRONT_KEYS}
+    card = {k: front[k] for k in CARD_KEYS if k in front}
+    extras = {k: v for k, v in front.items() if k not in FRONT_KEYS and k not in CARD_KEYS}
+    data = {k: front.get(k, DEFAULTS.get(k)) for k in FRONT_KEYS if k not in ("skills", "tools")}
+    if "skills" in front:
+        data["skills"] = front["skills"]
+    if "tools" in front:
+        data["tools"] = front["tools"]
+    data["card"] = card
     data["body"] = body
     data["extras"] = extras
     try:
         clean = validate_profile(data, cfg)
     except ProfileError:
-        # Keep a broken hand-edited file readable in the editor instead of crashing.
-        clean = {**DEFAULTS, **{k: data.get(k, DEFAULTS.get(k)) for k in FRONT_KEYS},
-                 "body": body, "extras": extras}
+        clean = {**DEFAULTS, **{k: data.get(k, DEFAULTS.get(k)) for k in FRONT_KEYS
+                                if k not in ("skills", "tools")},
+                 "skills": data.get("skills") if isinstance(data.get("skills"), list) else [],
+                 "tools": data.get("tools") if isinstance(data.get("tools"), list) else None,
+                 "card": card, "body": body, "extras": extras}
     clean["id"] = Path(path).stem
     clean["filename"] = Path(path).name
     return clean
@@ -278,6 +453,8 @@ class ProfileStore:
                 "max_tokens": prof.get("max_tokens", 1200),
                 "context": prof.get("context", 16384),
                 "enable_thinking": bool(prof.get("enable_thinking", False)),
+                "kind": prof.get("kind", "assistant"),
+                "first_message": (prof.get("card") or {}).get("first_message", ""),
             })
         items.sort(key=lambda x: (0 if x["id"] == self.cfg.get("default_profile") else 1, x["name"].lower()))
         return items
@@ -314,7 +491,7 @@ class ProfileStore:
         if not path.is_file():
             raise FileNotFoundError(profile_id)
         current = profile_from_file(path, self.cfg)
-        merged = {**{k: current.get(k) for k in FRONT_KEYS + ["body", "extras"]}, **data}
+        merged = {**{k: current.get(k) for k in FRONT_KEYS + ["body", "extras", "card"]}, **data}
         profile = validate_profile(merged, self.cfg)
         self._write(path, profile)
         out = dict(profile)

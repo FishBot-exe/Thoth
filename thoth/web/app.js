@@ -98,6 +98,13 @@
     theme: DEFAULT_THEME,
     showCompanion: true,
     companions: { ...DEFAULT_COMPANIONS },
+    skills: [],
+    tools: [],
+    modelSlots: {},
+    modelSlotsLoaded: false,
+    pendingAppend: null,
+    markdownFiles: [],
+    appendTarget: "",
   };
   const companion = {
     flashState: null,
@@ -167,8 +174,30 @@
     pfCtx: $("pf-ctx"),
     pfThink: $("pf-think"),
     pfPrompt: $("pf-prompt"),
+    pfKind: $("pf-kind"),
+    pfCardFields: $("pf-card-fields"),
+    pfCardFile: $("pf-card-file"),
+    pfExportCard: $("pf-export-card"),
+    pfExportMd: $("pf-export-md"),
+    pfSkills: $("pf-skills"),
+    pfTools: $("pf-tools"),
+    skillImportSource: $("skill-import-source"),
+    skillImportBtn: $("skill-import-btn"),
+    skillImportStatus: $("skill-import-status"),
+    skName: $("sk-name"),
+    skDesc: $("sk-desc"),
+    skAllowed: $("sk-allowed"),
+    skBody: $("sk-body"),
+    skSave: $("sk-save"),
+    skStatus: $("sk-status"),
     saveProfile: $("save-profile"),
     pfSaved: $("pf-saved"),
+    appendToggle: $("append-toggle"),
+    appendTarget: $("append-target"),
+    appendPending: $("append-pending"),
+    appendPendingText: $("append-pending-text"),
+    appendCancelReview: $("append-cancel-review"),
+    saveLogBtn: $("save-log-btn"),
     searchPanel: $("search-panel"),
     searchClose: $("search-close"),
     searchError: $("search-error"),
@@ -225,6 +254,8 @@
     })).filter((s) => s.id && s.path) : [];
     const proposals = Array.isArray(src.proposals) ? src.proposals.map((p) => ({
       id: String(p.id || ""), kind: p.kind, path: String(p.path || ""),
+      new_path: p.new_path ? String(p.new_path) : undefined,
+      source: p.source ? String(p.source) : undefined,
       reason: String(p.reason || ""), diff: String(p.diff || ""),
       status: p.status || "pending", commit: p.commit || null,
       created_at: p.created_at || "", accepted_at: p.accepted_at || "",
@@ -279,6 +310,7 @@
           state.companions[group] = saved;
         }
       }
+      state.appendTarget = localStorage.getItem("thoth.appendTarget") || "";
     } catch (_) { /* theme prefs unavailable: use defaults */ }
     for (const key of ["chat", "one_shot"]) {
       for (const m of state.histories[key]) {
@@ -301,7 +333,13 @@
           id: m.id, role: m.role, content: m.content || "",
           reasoning: m.reasoning || "", profileName: m.profileName || "",
           meta: m.meta || "", error: m.error || "",
-          sources: m.sources || [], proposals: m.proposals || [],
+          sources: m.sources || [],
+          proposals: (m.proposals || []).map((p) => ({
+            id: p.id, kind: p.kind, path: p.path, new_path: p.new_path,
+            source: p.source, reason: p.reason, diff: p.diff,
+            status: p.status, commit: p.commit, created_at: p.created_at,
+            accepted_at: p.accepted_at, rejected_at: p.rejected_at,
+          })),
           warnings: m.warnings || [], citations: m.citations || null,
         }));
       }
@@ -597,7 +635,7 @@
       if (Array.isArray(st.models) && st.models.length) state.models = st.models;
       const mem = st.free_mem_mb != null ? `${st.free_mem_mb} MB free` : "";
       if (st.alias) {
-        const label = st.model_label || shortAlias(st.alias);
+        let label = st.model_label || shortAlias(st.alias);
         const ctx = st.context ? `${Math.round(st.context / 1024)}K` : "";
         if (st.backend === "provider") label += " · remote";
         setStatus(st.healthy ? "ok" : "busy", [label, ctx, mem].filter(Boolean).join(" · "), st.alias || "");
@@ -793,6 +831,29 @@
     updateProfileKnob();
     renderProfileDrums(prof ? (prof.name || prof.id) : "(no profiles)", opts.animate !== false && changed);
     updateModeUI();
+    if (changed) {
+      state.pendingAppend = null;
+      syncAppendUI();
+      maybeSeedGreeting(prof);
+    }
+  }
+
+  function maybeSeedGreeting(profile) {
+    if (!profile || profile.kind !== "character") return;
+    const hist = currentHistory();
+    if (hist.length) return;
+    const first = String(profile.first_message || "").trim();
+    if (!first) return;
+    const text = first
+      .replace(/\{\{char\}\}/gi, profile.name || "Character")
+      .replace(/\{\{user\}\}/gi, "You");
+    hist.push({
+      id: nextId(), role: "assistant", content: text, reasoning: "",
+      status: "", error: "", profileName: profile.name || "", meta: "",
+      sources: [], proposals: [], warnings: [], citations: null,
+    });
+    saveStore();
+    renderChat();
   }
 
   function cycleProfile(delta = 1) {
@@ -803,10 +864,12 @@
   }
 
   async function ensureModelsLoaded() {
-    if (state.models && state.models.length) return state.models;
+    if (state.models && state.models.length && state.modelSlotsLoaded) return state.models;
     try {
       const res = await api("/api/models");
       state.models = res.models || [];
+      state.modelSlots = res.model_slots || {};
+      state.modelSlotsLoaded = true;
     } catch (_) { /* ignore */ }
     return state.models;
   }
@@ -908,7 +971,17 @@
         card.className = "proposal";
         const head = document.createElement("div");
         head.className = "proposal-title";
-        head.textContent = (prop.kind === "new_file" ? "Proposed new file — " : "Proposed edit — ") + prop.path;
+        const titles = {
+          edit: "Proposed edit — ",
+          new_file: "Proposed new file — ",
+          append: prop.source === "original"
+            ? "Proposed append (original passage unchanged) — "
+            : "Proposed append — ",
+          move: "Proposed move — ",
+          delete: "Proposed delete — ",
+        };
+        head.textContent = (titles[prop.kind] || "Proposed change — ") + prop.path
+          + (prop.kind === "move" && prop.new_path ? ` → ${prop.new_path}` : "");
         card.appendChild(head);
         if (prop.reason) {
           const reason = document.createElement("div");
@@ -938,7 +1011,7 @@
           const accept = document.createElement("button");
           accept.type = "button";
           accept.className = "btn btn-primary btn-small";
-          accept.textContent = "Accept";
+          accept.textContent = prop.kind === "delete" ? "Accept delete" : "Accept";
           accept.dataset.proposalAction = "accept";
           accept.dataset.id = prop.id;
           const reject = document.createElement("button");
@@ -1114,13 +1187,98 @@
     if (r) r(Boolean(ok));
   }
 
+  // ---- manuscript append & session log -----------------------------------
+  function syncAppendUI() {
+    const on = els.appendToggle.checked;
+    if (els.appendTarget) {
+      els.appendTarget.disabled = !on || !state.markdownFiles.length;
+    }
+    if (state.pendingAppend) {
+      els.appendPendingText.textContent =
+        `Append review pending → ${state.pendingAppend.target}. Reply to accept edits, add as-is, or cancel.`;
+      els.appendPending.classList.remove("hidden");
+    } else {
+      els.appendPendingText.textContent = "";
+      els.appendPending.classList.add("hidden");
+    }
+  }
+
+  async function loadMarkdownFiles() {
+    const sel = els.appendTarget;
+    const cur = state.appendTarget || sel.value || "";
+    try {
+      const res = await api("/api/vault/markdown");
+      state.markdownFiles = res.files || [];
+    } catch (err) {
+      state.markdownFiles = [];
+      showBanner(err.message || String(err));
+    }
+    sel.innerHTML = "";
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = state.markdownFiles.length ? "Choose working document…" : "No writable Markdown files found";
+    sel.appendChild(blank);
+    for (const path of state.markdownFiles) {
+      const opt = document.createElement("option");
+      opt.value = path;
+      opt.textContent = path;
+      sel.appendChild(opt);
+    }
+    if (cur && state.markdownFiles.includes(cur)) {
+      sel.value = cur;
+      state.appendTarget = cur;
+    } else if (cur) {
+      state.appendTarget = "";
+      try { localStorage.removeItem("thoth.appendTarget"); } catch (_) { /* ignore */ }
+    }
+    syncAppendUI();
+  }
+
+  async function saveLog() {
+    if (state.streaming) return;
+    if (!state.profileId) {
+      showBanner("No profile selected.");
+      return;
+    }
+    const msgs = currentHistory()
+      .filter((m) => !m.error && (m.content || "").trim())
+      .map((m) => ({ role: m.role, content: m.content }));
+    if (!msgs.length) {
+      showBanner("Nothing to save yet.");
+      return;
+    }
+    hideBanner();
+    els.saveLogBtn.disabled = true;
+    els.saveLogBtn.textContent = "Saving…";
+    try {
+      const res = await api("/api/chat/export", {
+        method: "POST",
+        body: JSON.stringify({ profile_id: state.profileId, mode: state.mode, messages: msgs }),
+      });
+      showBanner(`Saved log to ${res.path}` + (res.commit ? ` · commit ${res.commit}` : ""));
+    } catch (err) {
+      showBanner(err.message || String(err));
+    } finally {
+      els.saveLogBtn.disabled = false;
+      els.saveLogBtn.textContent = "Save log";
+    }
+  }
+
   // ---- send / stream -----------------------------------------------------
   async function sendMessage() {
     if (state.streaming) return;
     const text = els.input.value.trim();
     if (!text) return;
+    let appendTarget = null;
+    if (els.appendToggle.checked) {
+      appendTarget = els.appendTarget.value;
+      if (!appendTarget) {
+        showBanner("Pick a working document before sending an append-to-document message.");
+        return;
+      }
+    }
     if (voice.enabled) stopVoice();
-    await sendText(text, {});
+    await sendText(text, { appendTarget });
   }
 
   async function sendText(text, opts = {}) {
@@ -1148,6 +1306,24 @@
           .filter((m) => m.role === "user" || (m.role === "assistant" && !m.error && (m.content || "").trim()))
           .map((m) => ({ role: m.role, content: m.content }))
           .concat([{ role: "user", content: text }]);
+    const newPending = opts.appendTarget
+      ? { target: opts.appendTarget, original_text: text, mode: state.mode }
+      : null;
+    const existingPending = state.pendingAppend;
+    const wasFollowup = Boolean(existingPending && !newPending);
+    let sawAppendProposal = false;
+    const appendPayload = newPending
+      ? { append_target: newPending.target }
+      : (state.pendingAppend
+          ? { pending_append: {
+                target: state.pendingAppend.target,
+                original_text: state.pendingAppend.original_text,
+              } }
+          : {});
+    if (newPending) {
+      els.appendToggle.checked = false;
+      syncAppendUI();
+    }
     history.push(userMsg, assistant);
     if (!fromVoice) {
       els.input.value = "";
@@ -1166,7 +1342,10 @@
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile_id: state.profileId, mode: state.mode, messages: apiMessages }),
+        body: JSON.stringify({
+          profile_id: state.profileId, mode: state.mode, messages: apiMessages,
+          ...appendPayload,
+        }),
         signal: controller.signal,
       });
       if (!res.ok) {
@@ -1190,6 +1369,10 @@
         if (!ev || !ev.type) return;
         if (ev.type === "start") {
           if (ev.profile_name) assistant.profileName = ev.profile_name;
+          if (newPending && ev.append_phase === "review") {
+            state.pendingAppend = newPending;
+            syncAppendUI();
+          }
           updateMessageEl(assistant);
         } else if (ev.type === "status") {
           assistant.status = ev.message || "";
@@ -1206,10 +1389,23 @@
           scrollBottom();
         } else if (ev.type === "proposal") {
           mergeProposals([ev.proposal]);
+          if (ev.proposal && ev.proposal.kind === "append") {
+            sawAppendProposal = true;
+            if (state.pendingAppend && ev.proposal.path === state.pendingAppend.target) {
+              state.pendingAppend = null;
+              syncAppendUI();
+            }
+          }
           updateMessageEl(assistant);
           saveStore();
         } else if (ev.type === "done") {
           doneSeen = true;
+          if (wasFollowup && !sawAppendProposal && state.pendingAppend &&
+              existingPending && state.pendingAppend.target === existingPending.target &&
+              state.pendingAppend.original_text === existingPending.original_text) {
+            state.pendingAppend = null;
+            syncAppendUI();
+          }
           assistant.status = "";
           const parts = [];
           if (ev.elapsed_s != null) parts.push(`${ev.elapsed_s}s`);
@@ -1284,6 +1480,8 @@
     if (state.streaming) return;
     if (currentHistory().length && !confirm("Clear this conversation?")) return;
     state.histories[state.mode] = [];
+    state.pendingAppend = null;
+    syncAppendUI();
     saveStore();
     renderChat();
     hideBanner();
@@ -2172,10 +2370,22 @@
   function populateModelSelect() {
     els.pfModel.innerHTML = "";
     const models = state.models && state.models.length ? state.models : [];
+    const byId = new Map(models.map((m) => [m.id, m]));
+    const slots = state.modelSlots || {};
+    const used = new Set();
+    for (const slot of Object.keys(slots)) {
+      const resolved = slots[slot];
+      if (!byId.has(resolved)) continue;
+      const opt = document.createElement("option");
+      opt.value = slot;
+      opt.textContent = `Slot: ${slot} (${byId.get(resolved).label || resolved})`;
+      els.pfModel.appendChild(opt);
+      used.add(resolved);
+    }
     for (const m of models) {
       const opt = document.createElement("option");
       opt.value = m.id;
-      opt.textContent = m.label || m.id;
+      opt.textContent = (m.label || m.id) + (used.has(m.id) ? "" : "");
       els.pfModel.appendChild(opt);
     }
   }
@@ -2195,6 +2405,143 @@
     els.editProfileSelect.value = selected || "";
   }
 
+  const CARD_FIELDS = [
+    "role", "appearance", "background", "personality", "voice", "goals",
+    "relationships", "boundaries", "scenario", "first_message", "example_dialogue",
+    "pov", "tense", "tone", "content_rating", "prose_style", "agency_rules",
+    "continuity_notes", "tags", "alternate_greetings", "creator_notes",
+  ];
+  const CARD_LIST_FIELDS = new Set(["tags", "alternate_greetings"]);
+
+  function cardFieldEl(key) {
+    return document.getElementById("pf-card-" + key);
+  }
+
+  function applyProfileTypeUI() {
+    const character = els.pfKind.value === "character";
+    els.pfCardFields.classList.toggle("hidden", !character);
+  }
+
+  async function loadSkillsRemote() {
+    const res = await api("/api/skills");
+    state.skills = res.skills || [];
+  }
+
+  async function loadToolsRemote() {
+    const res = await api("/api/tools");
+    state.tools = res.tools || [];
+  }
+
+  function selectedSkillIds() {
+    return Array.from(els.pfSkills.querySelectorAll("input.skill-check:checked")).map((i) => i.value);
+  }
+
+  function selectedToolIds() {
+    return Array.from(els.pfTools.querySelectorAll("input.tool-check:checked")).map((i) => i.value);
+  }
+
+  function renderSkills(selectedIds) {
+    const selected = new Set(selectedIds || []);
+    els.pfSkills.innerHTML = "";
+    if (!state.skills.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.textContent = "No skills found.";
+      els.pfSkills.appendChild(p);
+      return;
+    }
+    for (const sk of state.skills) {
+      const row = document.createElement("div");
+      row.className = "checklist-row";
+      const label = document.createElement("label");
+      label.className = "check checklist-main";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "skill-check";
+      cb.value = sk.id;
+      cb.checked = selected.has(sk.id);
+      const text = document.createElement("span");
+      text.className = "checklist-text";
+      const title = document.createElement("span");
+      title.className = "checklist-title";
+      const strong = document.createElement("strong");
+      strong.textContent = sk.name || sk.id;
+      const badge = document.createElement("span");
+      badge.className = "badge skill-badge " + (sk.source || "user");
+      badge.textContent = sk.source === "builtin" ? "built-in" : "custom";
+      title.append(strong, badge);
+      const desc = document.createElement("span");
+      desc.className = "muted small checklist-desc";
+      desc.textContent = sk.description || "";
+      text.append(title, desc);
+      if (sk.allowed_tools && sk.allowed_tools.length) {
+        const tools = document.createElement("span");
+        tools.className = "muted small checklist-tools";
+        tools.textContent = "Allowed tools: " + sk.allowed_tools.join(", ");
+        text.appendChild(tools);
+      }
+      label.append(cb, text);
+      row.appendChild(label);
+      if (sk.source === "user") {
+        const actions = document.createElement("span");
+        actions.className = "checklist-actions";
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "btn btn-small";
+        edit.textContent = "Edit";
+        edit.dataset.skillEdit = sk.id;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn btn-danger-outline btn-small";
+        del.textContent = "Delete";
+        del.dataset.skillDelete = sk.id;
+        actions.append(edit, del);
+        row.appendChild(actions);
+      }
+      els.pfSkills.appendChild(row);
+    }
+  }
+
+  function renderTools(selectedIds) {
+    const selected = selectedIds == null ? null : new Set(selectedIds);
+    els.pfTools.innerHTML = "";
+    if (!state.tools.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.textContent = "No tools registered.";
+      els.pfTools.appendChild(p);
+      return;
+    }
+    for (const tool of state.tools) {
+      const row = document.createElement("div");
+      row.className = "checklist-row";
+      const label = document.createElement("label");
+      label.className = "check checklist-main";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "tool-check";
+      cb.value = tool.id;
+      cb.checked = selected == null ? true : selected.has(tool.id);
+      const text = document.createElement("span");
+      text.className = "checklist-text";
+      const title = document.createElement("span");
+      title.className = "checklist-title";
+      const strong = document.createElement("strong");
+      strong.textContent = tool.name || tool.id;
+      const badge = document.createElement("span");
+      badge.className = "badge tool-badge risk-" + (tool.risk || "read");
+      badge.textContent = tool.risk || "read";
+      title.append(strong, badge);
+      const desc = document.createElement("span");
+      desc.className = "muted small checklist-desc";
+      desc.textContent = tool.description || "";
+      text.append(title, desc);
+      label.append(cb, text);
+      row.appendChild(label);
+      els.pfTools.appendChild(row);
+    }
+  }
+
   function fillForm(p) {
     els.pfName.value = p.name || "";
     els.pfDesc.value = p.description || "";
@@ -2205,6 +2552,22 @@
     els.pfCtx.value = p.context != null ? p.context : 16384;
     els.pfThink.checked = Boolean(p.enable_thinking);
     els.pfPrompt.value = p.system_prompt || "";
+    els.pfKind.value = p.kind === "character" ? "character" : "assistant";
+    const card = p.card || {};
+    for (const key of CARD_FIELDS) {
+      const el = cardFieldEl(key);
+      if (!el) continue;
+      const val = card[key];
+      if (CARD_LIST_FIELDS.has(key)) {
+        if (Array.isArray(val)) el.value = val.join(key === "tags" ? ", " : "\n");
+        else el.value = val || "";
+      } else {
+        el.value = val || "";
+      }
+    }
+    renderSkills(p.skills || []);
+    renderTools(p.tools == null ? null : (p.tools || []));
+    applyProfileTypeUI();
     els.pfSaved.textContent = "";
   }
 
@@ -2214,7 +2577,8 @@
     fillForm({
       name: "New profile", description: "", model: models[0] ? models[0].id : "",
       temperature: 0.7, top_p: 0.9, max_tokens: 1200, context: 16384,
-      enable_thinking: false, system_prompt: "",
+      enable_thinking: false, system_prompt: "", kind: "assistant",
+      skills: [], tools: null, card: {},
     });
     els.editProfileSelect.value = "";
     els.deleteProfile.disabled = true;
@@ -2236,7 +2600,10 @@
   async function openProfilesPanel() {
     els.panel.classList.remove("hidden");
     panelError("");
-    await ensureModelsLoaded();
+    const loads = [ensureModelsLoaded()];
+    loads.push(loadSkillsRemote().catch((err) => panelError(err.message || String(err))));
+    loads.push(loadToolsRemote().catch((err) => panelError(err.message || String(err))));
+    await Promise.all(loads);
     populateModelSelect();
     try {
       await loadProfiles();
@@ -2253,6 +2620,25 @@
     panelError("");
   }
 
+  function collectCard() {
+    const card = {};
+    for (const key of CARD_FIELDS) {
+      const el = cardFieldEl(key);
+      if (!el) continue;
+      const raw = el.value || "";
+      if (key === "tags") {
+        const tags = raw.split(",").map((x) => x.trim()).filter(Boolean);
+        if (tags.length) card.tags = tags;
+      } else if (key === "alternate_greetings") {
+        const lines = raw.split(/\n+/).map((x) => x.trim()).filter(Boolean);
+        if (lines.length) card.alternate_greetings = lines;
+      } else if (raw.trim()) {
+        card[key] = raw;
+      }
+    }
+    return card;
+  }
+
   async function saveProfile() {
     panelError("");
     els.pfSaved.textContent = "";
@@ -2266,6 +2652,10 @@
       context: Number(els.pfCtx.value),
       enable_thinking: els.pfThink.checked,
       system_prompt: els.pfPrompt.value,
+      kind: els.pfKind.value,
+      skills: selectedSkillIds(),
+      tools: selectedToolIds(),
+      card: collectCard(),
     };
     try {
       let result;
@@ -2283,6 +2673,146 @@
       els.pfSaved.textContent = "Saved";
       updateModeUI();
       refreshStatus();
+      return result;
+    } catch (err) {
+      panelError(err.message || String(err));
+      return null;
+    }
+  }
+
+  function downloadText(filename, content, mime) {
+    const blob = new Blob([content], { type: mime || "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function exportProfile(fmt) {
+    const result = await saveProfile();
+    if (!result) return;
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(result.id)}/export?format=${encodeURIComponent(fmt)}`);
+      downloadText(res.filename, res.content, fmt === "md" ? "text/markdown" : "application/json");
+      els.pfSaved.textContent = fmt === "md" ? "Exported Markdown" : "Exported JSON card";
+    } catch (err) {
+      panelError(err.message || String(err));
+    }
+  }
+
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("could not read file"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function importCharacterCard(file) {
+    if (!file) return;
+    panelError("");
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const b64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
+      const result = await api("/api/characters/import", {
+        method: "POST",
+        body: JSON.stringify({ filename: file.name, content_base64: b64 }),
+      });
+      state.editingId = result.id;
+      await loadProfiles();
+      populateEditSelect(result.id);
+      fillForm(result);
+      els.pfSaved.textContent = "Imported character card";
+      updateModeUI();
+      refreshStatus();
+    } catch (err) {
+      panelError(err.message || String(err));
+    } finally {
+      els.pfCardFile.value = "";
+    }
+  }
+
+  async function importSkillSource() {
+    const source = els.skillImportSource.value.trim();
+    if (!source) {
+      els.skillImportStatus.textContent = "Enter a folder, .zip path, or Git URL first.";
+      return;
+    }
+    const selected = selectedSkillIds();
+    els.skillImportStatus.textContent = "Importing…";
+    try {
+      const res = await api("/api/skills/import", {
+        method: "POST", body: JSON.stringify({ source }),
+      });
+      await loadSkillsRemote();
+      renderSkills(selected);
+      els.skillImportSource.value = "";
+      els.skillImportStatus.textContent = "Imported: " + (res.imported || []).join(", ");
+    } catch (err) {
+      els.skillImportStatus.textContent = "";
+      panelError(err.message || String(err));
+    }
+  }
+
+  async function saveSkillEditor() {
+    panelError("");
+    const name = els.skName.value.trim().toLowerCase();
+    const description = els.skDesc.value.trim();
+    const body = els.skBody.value;
+    const allowed = els.skAllowed.value.trim();
+    if (!name || !description) {
+      els.skStatus.textContent = "Name and description are required.";
+      return;
+    }
+    const selected = selectedSkillIds();
+    els.skStatus.textContent = "Saving…";
+    try {
+      await api("/api/skills/" + encodeURIComponent(name), {
+        method: "PUT",
+        body: JSON.stringify({ name, description, body, allowed_tools: allowed }),
+      });
+      await loadSkillsRemote();
+      if (!selected.includes(name)) selected.push(name);
+      renderSkills(selected);
+      els.skStatus.textContent = "Saved skill " + name;
+    } catch (err) {
+      els.skStatus.textContent = "";
+      panelError(err.message || String(err));
+    }
+  }
+
+  async function editSkillIntoEditor(id) {
+    panelError("");
+    try {
+      const sk = await api("/api/skills/" + encodeURIComponent(id));
+      els.skName.value = sk.id;
+      els.skDesc.value = sk.description || "";
+      els.skAllowed.value = (sk.allowed_tools || []).join(" ");
+      els.skBody.value = sk.body || "";
+      const details = els.skSave.closest("details");
+      if (details) details.open = true;
+      els.skStatus.textContent = sk.source === "builtin"
+        ? "Built-in skills are read-only. Change the name to save a custom copy."
+        : "Editing " + sk.id;
+    } catch (err) {
+      panelError(err.message || String(err));
+    }
+  }
+
+  async function deleteSkill(id) {
+    if (!confirm(`Delete custom skill "${id}"?`)) return;
+    panelError("");
+    const selected = selectedSkillIds().filter((x) => x !== id);
+    try {
+      await api("/api/skills/" + encodeURIComponent(id), { method: "DELETE" });
+      await loadSkillsRemote();
+      renderSkills(selected);
+      els.skillImportStatus.textContent = "Deleted " + id;
     } catch (err) {
       panelError(err.message || String(err));
     }
@@ -2358,6 +2888,8 @@
     els.modeChat.addEventListener("click", () => {
       if (state.streaming) return;
       state.mode = "chat";
+      state.pendingAppend = null;
+      syncAppendUI();
       saveStore();
       updateModeUI();
       renderChat();
@@ -2365,6 +2897,8 @@
     els.modeOneShot.addEventListener("click", () => {
       if (state.streaming) return;
       state.mode = "one_shot";
+      state.pendingAppend = null;
+      syncAppendUI();
       saveStore();
       updateModeUI();
       renderChat();
@@ -2373,6 +2907,8 @@
       els.modePhys.addEventListener("click", () => {
         if (state.streaming) return;
         state.mode = state.mode === "chat" ? "one_shot" : "chat";
+        state.pendingAppend = null;
+        syncAppendUI();
         saveStore();
         updateModeUI();
         renderChat();
@@ -2402,9 +2938,39 @@
     els.newProfile.addEventListener("click", newProfileForm);
     els.saveProfile.addEventListener("click", saveProfile);
     els.deleteProfile.addEventListener("click", deleteProfile);
+    els.pfKind.addEventListener("change", applyProfileTypeUI);
+    els.pfCardFile.addEventListener("change", () => importCharacterCard(els.pfCardFile.files[0]));
+    els.pfExportCard.addEventListener("click", () => exportProfile("json"));
+    els.pfExportMd.addEventListener("click", () => exportProfile("md"));
+    els.skillImportBtn.addEventListener("click", importSkillSource);
+    els.skSave.addEventListener("click", saveSkillEditor);
+    els.pfSkills.addEventListener("click", (e) => {
+      const edit = e.target.closest("[data-skill-edit]");
+      if (edit) { editSkillIntoEditor(edit.dataset.skillEdit); return; }
+      const del = e.target.closest("[data-skill-delete]");
+      if (del) deleteSkill(del.dataset.skillDelete);
+    });
     els.panel.addEventListener("click", (e) => {
       if (e.target === els.panel) closeProfilesPanel();
     });
+
+    els.appendToggle.addEventListener("change", () => {
+      syncAppendUI();
+      if (els.appendToggle.checked) loadMarkdownFiles();
+    });
+    els.appendTarget.addEventListener("change", () => {
+      state.appendTarget = els.appendTarget.value;
+      try {
+        if (state.appendTarget) localStorage.setItem("thoth.appendTarget", state.appendTarget);
+        else localStorage.removeItem("thoth.appendTarget");
+      } catch (_) { /* ignore */ }
+    });
+    els.appendCancelReview.addEventListener("click", () => {
+      state.pendingAppend = null;
+      syncAppendUI();
+      showBanner("Pending append review cancelled.");
+    });
+    els.saveLogBtn.addEventListener("click", saveLog);
 
     els.searchBtn.addEventListener("click", openSearchPanel);
     els.searchClose.addEventListener("click", closeSearchPanel);
@@ -2476,12 +3042,14 @@
     updateModeUI();
     autoResizeInput();
     renderChat();
+    syncAppendUI();
     startStatusPolling();
     try {
       await loadProfiles();
     } catch (err) {
       showBanner("Could not load profiles: " + (err.message || err));
     }
+    maybeSeedGreeting(currentProfile());
     updateModeUI();
     await refreshStatus();
   }

@@ -349,7 +349,10 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(sent["stream"])
         self.assertIn("tools", sent)
         self.assertEqual({t["function"]["name"] for t in sent["tools"]},
-                         {"search_vault", "list_files", "read_file", "propose_edit", "propose_new_file"})
+                         {"search_vault", "list_files", "read_file", "propose_edit",
+                          "propose_new_file", "search_library", "list_library_docs",
+                          "read_library_page", "outline_file", "read_document",
+                          "propose_move", "propose_delete", "propose_append", "request_build"})
 
         events = self.stream_chat({
             "profile_id": "test-profile", "mode": "chat",

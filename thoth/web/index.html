@@ -134,6 +134,14 @@
       <button id="send" class="btn btn-primary" type="button"><svg class="btn-icon" aria-hidden="true"><use href="#icon-send"></use></svg><span>Send</span></button>
       <button id="stop" class="btn btn-danger hidden" type="button">Stop</button>
     </div>
+    <div id="append-row" class="append-row">
+      <label class="check"><input id="append-toggle" type="checkbox"> Append to document</label>
+      <select id="append-target" class="filter-input append-target" aria-label="Working document" disabled></select>
+      <span id="append-pending" class="append-pending hidden">
+        <span id="append-pending-text"></span>
+        <button id="append-cancel-review" class="btn btn-ghost btn-small" type="button" title="Cancel pending append review">Cancel</button>
+      </span>
+    </div>
     <div class="composer-meta">
       <span id="mode-hint" class="muted"><span id="mode-hint-text"></span></span>
       <div class="composer-meta-actions">
@@ -147,6 +155,7 @@
             <button id="voice-mode-auto" class="mode-pos" type="button" aria-pressed="false" title="Automatic mode: listens for speech and detects pauses">AUTO</button>
           </div>
         </div>
+        <button id="save-log-btn" class="link-btn" type="button" title="Save this conversation to sessions/ in the vault">Save log</button>
         <button id="clear-btn" class="link-btn" type="button">Clear chat</button>
       </div>
     </div>
@@ -190,6 +199,87 @@
       <label class="field">Description
         <input id="pf-desc" type="text" maxlength="300">
       </label>
+      <label class="field">Profile type
+        <select id="pf-kind">
+          <option value="assistant">Assistant</option>
+          <option value="character">Character card (Roleplay &amp; Scene)</option>
+        </select>
+      </label>
+      <div id="pf-card-fields" class="card-fields hidden">
+        <div class="row card-actions">
+          <label class="btn btn-small" for="pf-card-file">Import card (.json / .png)</label>
+          <input id="pf-card-file" type="file" accept=".json,.png,application/json,image/png" hidden>
+          <button id="pf-export-card" class="btn btn-small" type="button">Export JSON card</button>
+          <button id="pf-export-md" class="btn btn-small" type="button">Export Markdown</button>
+        </div>
+        <label class="field">Role
+          <input id="pf-card-role" type="text" maxlength="300" placeholder="Who is this character or narrator?">
+        </label>
+        <label class="field">Appearance / Description
+          <textarea id="pf-card-appearance" rows="3" placeholder="Physical description, presentation, notable details."></textarea>
+        </label>
+        <label class="field">Background
+          <textarea id="pf-card-background" rows="3" placeholder="History, origins, ties to the setting."></textarea>
+        </label>
+        <label class="field">Personality
+          <textarea id="pf-card-personality" rows="3" placeholder="Temperament, quirks, values, flaws."></textarea>
+        </label>
+        <label class="field">Voice / Speech style
+          <textarea id="pf-card-voice" rows="2" placeholder="Mannerisms, vocabulary, cadence."></textarea>
+        </label>
+        <label class="field">Goals / Motivations
+          <textarea id="pf-card-goals" rows="2"></textarea>
+        </label>
+        <label class="field">Relationships
+          <textarea id="pf-card-relationships" rows="2"></textarea>
+        </label>
+        <label class="field">Boundaries
+          <textarea id="pf-card-boundaries" rows="2" placeholder="Limits, hard nos, lines to fade or redirect."></textarea>
+        </label>
+        <label class="field">Scenario / Setting
+          <textarea id="pf-card-scenario" rows="3" placeholder="Where and when the scene opens, stakes, situation."></textarea>
+        </label>
+        <label class="field">Opening message
+          <textarea id="pf-card-first_message" rows="3" placeholder="First message shown when a new scene starts."></textarea>
+        </label>
+        <label class="field">Example dialogue
+          <textarea id="pf-card-example_dialogue" rows="3" placeholder="Optional {{user}} / {{char}} examples."></textarea>
+        </label>
+        <div class="row two">
+          <label class="field">POV
+            <input id="pf-card-pov" type="text" placeholder="Third person limited">
+          </label>
+          <label class="field">Tense
+            <input id="pf-card-tense" type="text" placeholder="Past">
+          </label>
+        </div>
+        <div class="row two">
+          <label class="field">Tone / Genre
+            <input id="pf-card-tone" type="text" placeholder="Collaborative, vivid">
+          </label>
+          <label class="field">Content rating
+            <input id="pf-card-content_rating" type="text" placeholder="User-defined">
+          </label>
+        </div>
+        <label class="field">Prose style
+          <input id="pf-card-prose_style" type="text" placeholder="Balanced action, dialogue, sensory detail">
+        </label>
+        <label class="field">Player agency rules
+          <textarea id="pf-card-agency_rules" rows="2"></textarea>
+        </label>
+        <label class="field">Continuity notes
+          <textarea id="pf-card-continuity_notes" rows="2"></textarea>
+        </label>
+        <label class="field">Tags (comma-separated)
+          <input id="pf-card-tags" type="text">
+        </label>
+        <label class="field">Alternate greetings (one per line)
+          <textarea id="pf-card-alternate_greetings" rows="3"></textarea>
+        </label>
+        <label class="field">Creator notes
+          <textarea id="pf-card-creator_notes" rows="2"></textarea>
+        </label>
+      </div>
       <label class="field">Model
         <select id="pf-model"></select>
       </label>
@@ -210,9 +300,39 @@
         </label>
       </div>
       <label class="check"><input id="pf-think" type="checkbox"> Enable thinking (slow on CPU)</label>
-      <label class="field">System prompt / personality
-        <textarea id="pf-prompt" rows="10" placeholder="How should this profile behave?"></textarea>
+      <label class="field">System prompt / additional instructions
+        <textarea id="pf-prompt" rows="8" placeholder="How should this profile behave?"></textarea>
       </label>
+      <h3 class="section-title">Skills</h3>
+      <p class="muted small">Agent Skills-compatible <code>SKILL.md</code> packs from <code>00-system/skills/</code>. Selected skills are added to the system prompt and may restrict tools.</p>
+      <div id="pf-skills" class="checklist"></div>
+      <div class="row skill-import-row">
+        <input id="skill-import-source" type="text" class="filter-input" placeholder="Skill folder, .zip path, or Git URL…" autocomplete="off">
+        <button id="skill-import-btn" class="btn btn-small" type="button">Import skill</button>
+      </div>
+      <div id="skill-import-status" class="muted small"></div>
+      <details class="subpanel">
+        <summary>Create / edit a custom skill</summary>
+        <label class="field">Skill name (lowercase-hyphen)
+          <input id="sk-name" type="text" maxlength="64" placeholder="my-custom-skill">
+        </label>
+        <label class="field">Description
+          <input id="sk-desc" type="text" maxlength="1024" placeholder="When should this skill be used?">
+        </label>
+        <label class="field">Allowed tools (space-separated, optional)
+          <input id="sk-allowed" type="text" placeholder="search_vault read_file">
+        </label>
+        <label class="field">Instructions
+          <textarea id="sk-body" rows="6" placeholder="Markdown instructions for the model."></textarea>
+        </label>
+        <div class="row">
+          <button id="sk-save" class="btn btn-small" type="button">Save skill</button>
+          <span id="sk-status" class="muted small"></span>
+        </div>
+      </details>
+      <h3 class="section-title">Tools</h3>
+      <p class="muted small">Built-in tools this profile may use. Every call stays bounded by the profile and skill allowlists; file changes are always approval-only proposals.</p>
+      <div id="pf-tools" class="checklist"></div>
       <div class="row">
         <button id="save-profile" class="btn btn-primary" type="button">Save profile</button>
         <span id="pf-saved" class="muted"></span>

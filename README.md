@@ -7,9 +7,10 @@ and citations, approval-only editing, PDF building, voice mode, reusable skills,
 profile-specific tools. It is designed to run locally on Linux, macOS, and Windows with no
 required cloud services.
 
-> **Project status:** Phase 1 — portable core, setup/launcher scripts, model catalog/hardware
-> detection, provider support, and PDF/voice dependency installers are implemented. The full
-> plan is in [`PLAN.md`](PLAN.md); skills/character-card GUI and desktop packaging arrive next.
+> **Project status:** Phase 2 — portable core, setup/launcher scripts, model catalog/hardware
+> detection, provider support, PDF/voice dependency installers, skills/tools registry with profile
+> GUI, character cards, Roleplay & Scene, log export, and Manuscript Editor are implemented. The
+> full plan is in [`PLAN.md`](PLAN.md); desktop docs/release polish and packaging come in Phase 3.
 
 ## What it is for
 
@@ -23,7 +24,7 @@ required cloud services.
 - **Developers** — customize profiles, skills, themes, tools, document templates, and the local
   Python server.
 
-## Planned core features
+## Core features
 
 - Local AI chat with streaming/stop, one-shot and conversation modes, Markdown profiles, and
   model slots (default/compact) across a Qwen3.5-first hardware-tiered shelf, plus BYO local
@@ -51,7 +52,9 @@ examples/vault/          starter vault sample
 tools/                   release audit and developer utilities
 ```
 
-See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands.
+See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands, and
+[`docs/SKILLS.md`](docs/SKILLS.md) for skills, tools, character cards, Roleplay & Scene, log
+export, and the Manuscript Editor workflow.
 
 ## Quick start
 
