@@ -22,7 +22,10 @@ import html
 import io
 import json
 import os
-import pty
+try:
+    import pty
+except ImportError:  # Windows: interactive setup check is skipped below
+    pty = None
 import re
 import select
 import shutil
@@ -649,6 +652,8 @@ def main():
         assert content == "pong" and done, f"provider streaming chat failed: {content!r} done={done}"
         assert MockProvider.requests, "mock provider received no request"
         last = MockProvider.requests[-1]
+        assert last["path"] == "/v1/chat/completions", \
+            f"provider request path incorrect (base URL already ends with /v1): {last['path']}"
         assert last["headers"].get("authorization") == "Bearer verify-key", "provider auth header missing"
         assert last["body"].get("model") == "verify-model", "provider model mismatch"
         assert "chat_template_kwargs" not in last["body"], "local-only chat_template_kwargs leaked to provider"
