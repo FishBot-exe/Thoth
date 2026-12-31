@@ -96,6 +96,8 @@ def load_config(path=None):
         prov["context"] = 16384
     prov["warn_on_vault_send"] = str(prov.get("warn_on_vault_send", True)).strip().lower() not in (
         "0", "false", "no", "off")
+    prov["local"] = str(prov.get("local", False)).strip().lower() in (
+        "1", "true", "yes", "on")
     cfg["provider"] = prov
     cfg.setdefault("model_slots", {}) or cfg.__setitem__("model_slots", {})
     cfg.setdefault("models", {})

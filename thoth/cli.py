@@ -13,7 +13,7 @@ REPO_ROOT = APP_ROOT.parent
 if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
-from server import paths, hardware, tools  # noqa: E402
+from server import paths, hardware, tools, discovery  # noqa: E402
 from server.config import load_config, save_config  # noqa: E402
 
 
@@ -22,7 +22,10 @@ def catalog():
 
 
 def log(*a):
-    print(*a, flush=True)
+    try:
+        print(*a, flush=True)
+    except BrokenPipeError:
+        raise SystemExit(0)
 
 
 def _ask(prompt, default=None, assume=False):
@@ -114,6 +117,37 @@ def _model_cfg_entry(entry, downloaded_path=None, ngl=0):
     }
 
 
+def _configure_local_provider(cfg, root, model, context, label_suffix=""):
+    """Point provider mode at a local OpenAI-compatible endpoint (no off-device warning)."""
+    base = str(root).rstrip("/") + "/v1"
+    ctx = int(context or 16384)
+    label = f"{model}" + (f" ({label_suffix})" if label_suffix else "")
+    cfg["backend"] = "provider"
+    cfg["provider"] = {
+        "base_url": base,
+        "model": model,
+        "api_key": "",
+        "context": ctx,
+        "warn_on_vault_send": False,
+        "local": True,
+    }
+    cfg["model_control"] = "none"
+    cfg["auto_load_model"] = False
+    cfg["embed_enabled"] = False
+    cfg["models"] = {"provider-default": {"label": label, "file": model,
+                                          "context": ctx, "provider": True}}
+    cfg["model_slots"] = {"default": "provider-default", "compact": "provider-default"}
+
+
+def _fmt_bytes(n):
+    n = int(n or 0)
+    if n >= 1024 ** 3:
+        return f"{n / (1024 ** 3):.1f} GB"
+    if n >= 1024 ** 2:
+        return f"{n / (1024 ** 2):.0f} MB"
+    return f"{n} B"
+
+
 def cmd_setup(args):
     config_path = Path(args.config).expanduser() if args.config else paths.default_config_path()
     if config_path.is_file():
@@ -126,7 +160,8 @@ def cmd_setup(args):
         cfg = _new_config(config_path)
     cfg["_config_path"] = str(config_path)
     assume = bool(args.yes) or (not sys.stdin.isatty() and not any(
-        [args.vault, args.provider_url, args.model_default]))
+        [args.vault, args.provider_url, args.model_default, args.ollama_url,
+         args.ollama_model]))
     # Vault
     if args.vault:
         vault = str(Path(args.vault).expanduser())
@@ -161,16 +196,80 @@ def cmd_setup(args):
         f"GPU {gpu.get('name') or 'none'} ({gpu.get('vram_gb', 0)} GB) · free disk {hw.get('free_disk_gb')} GB")
     log(f"Recommended tier: {rec['label']} ({rec['tier']}) — {rec['notes']}")
 
+    # Auto-detect local BYO backends/models (Ollama, running llama-server, nearby GGUF files).
+    ollama_info = discovery.detect_ollama(args.ollama_url)
+    llama_info = discovery.detect_llama_server([cfg.get("llama_url")])
+    if ollama_info.get("detected"):
+        names = [m["name"] for m in ollama_info.get("models") or []]
+        if names:
+            log(f"Detected local Ollama at {ollama_info['url']} ({len(names)} model"
+                f"{'s' if len(names) != 1 else ''}): {', '.join(names[:5])}"
+                + (" ..." if len(names) > 5 else ""))
+        else:
+            log(f"Detected Ollama at {ollama_info['url']}, but no models are pulled yet "
+                "(use `ollama pull <model>` first).")
+    if llama_info.get("detected"):
+        log(f"Detected running llama-server at {llama_info['url']} serving: "
+            f"{', '.join(llama_info.get('models') or [])}")
+
     backend_choice = args.backend
     if not backend_choice:
-        backend_choice = _ask_choice("Inference backend:",
-                                     [{"id": "local", "label": "Lightweight local models (download Qwen shelf)"},
-                                      {"id": "byo", "label": "Bring your own local llama-server/GGUF"},
-                                      {"id": "provider", "label": "Connect to an OpenAI-compatible provider"}],
+        backend_options = [
+            {"id": "local", "label": "Lightweight local models (download Qwen shelf)"},
+            {"id": "byo", "label": "Bring your own local llama-server/GGUF"},
+        ]
+        if ollama_info.get("detected") and ollama_info.get("models"):
+            names = [m["name"] for m in ollama_info["models"]]
+            backend_options.append({
+                "id": "ollama",
+                "label": f"Use detected Ollama ({', '.join(names[:3])}{' ...' if len(names) > 3 else ''})",
+                "notes": f"local endpoint {ollama_info['url']} — no vault content leaves this device",
+            })
+        else:
+            backend_options.append({
+                "id": "ollama",
+                "label": "Connect to local Ollama",
+                "notes": f"{ollama_info['url']} — not detected; start Ollama or enter its URL",
+            })
+        backend_options.append({"id": "provider", "label": "Connect to an OpenAI-compatible provider"})
+        backend_choice = _ask_choice("Inference backend:", backend_options,
                                      default_idx=0, assume=assume)
     cfg["setup_mode"] = backend_choice
 
-    if backend_choice == "provider":
+    if backend_choice == "ollama":
+        target = args.ollama_url or _ask(f"Ollama URL [{ollama_info.get('url')}]: ",
+                                         ollama_info.get("url"), assume)
+        info = discovery.detect_ollama(target)
+        if info.get("detected"):
+            if info.get("models"):
+                log(f"Ollama models at {info['url']}: "
+                    + ", ".join(m["name"] for m in info["models"]))
+            else:
+                log(f"Ollama is running at {info['url']} but has no pulled models yet.")
+        else:
+            log(f"Ollama not detected at {info.get('url') or target} ({info.get('error') or 'unreachable'})")
+        if args.ollama_model:
+            model = args.ollama_model
+        elif info.get("models"):
+            if assume:
+                model = info["models"][0]["name"]
+            else:
+                opts = [{"id": m["name"], "label": m["name"],
+                         "notes": " · ".join(x for x in (m.get("parameter_size"), m.get("quantization"),
+                                                          _fmt_bytes(m.get("size"))) if x)}
+                        for m in info["models"]]
+                model = _ask_choice("Choose Ollama model:", opts, default_idx=0)
+        else:
+            model = _ask("Ollama model name (pull one first with `ollama pull <model>`): ", "", assume)
+        if not model:
+            log("Ollama setup needs a model name. Pull a model or pass --ollama-model.")
+            return 2
+        ctx = int(args.ollama_context or args.provider_context
+                  or (cfg.get("provider") or {}).get("context") or 16384)
+        _configure_local_provider(cfg, info.get("url") or target, model, ctx, "Ollama, local")
+        log(f"Ollama selected: {cfg['provider']['base_url']} · model {model} "
+            "(local endpoint; no vault content leaves this device).")
+    elif backend_choice == "provider":
         prov = cfg.get("provider") or {}
         base = args.provider_url or _ask(f"Provider base URL [{prov.get('base_url') or 'https://api.openai.com/v1'}]: ",
                                          prov.get("base_url") or "https://api.openai.com/v1", assume)
@@ -193,38 +292,68 @@ def cmd_setup(args):
         cfg["model_slots"] = {"default": "provider-default", "compact": "provider-default"}
         log("Provider mode selected: chats and any vault/tool context go off-device; the app will warn first.")
     elif backend_choice == "byo":
-        llama_bin = args.llama_bin or _ask(f"llama-server binary or path [{cfg.get('llama_bin') or 'llama-server'}]: ",
-                                           cfg.get("llama_bin") or "llama-server", assume)
-        def_path = args.model_default or _ask("Path to default GGUF model: ", "", assume)
-        comp_path = args.model_compact or _ask("Path to compact GGUF model (blank = same as default): ",
-                                               def_path or "", assume)
-        if not def_path:
-            log("BYO local setup needs a GGUF path for the default slot.")
-            return 2
-        def_p = Path(def_path).expanduser()
-        comp_p = Path(comp_path or def_path).expanduser()
-        for p in (def_p, comp_p):
-            if not p.is_file():
-                log(f"warning: model file not found yet: {p}")
-        ngl = 0 if rec["tier"] == "mobile" else 99
-        models = {
-            "byo-default": {"label": def_p.stem, "file": def_p.name, "path": str(def_p),
-                            "context": 16384, "threads": max(1, min(8, os.cpu_count() or 4)),
-                            "ubatch": 256, "kv_type": "q4_0", "ngl": ngl},
-        }
-        slots = {"default": "byo-default", "compact": "byo-default"}
-        if comp_p != def_p:
-            models["byo-compact"] = {"label": comp_p.stem, "file": comp_p.name, "path": str(comp_p),
-                                     "context": 16384, "threads": max(1, min(8, os.cpu_count() or 4)),
-                                     "ubatch": 256, "kv_type": "q4_0", "ngl": ngl}
-            slots["compact"] = "byo-compact"
-        cfg["backend"] = "local"
-        cfg["model_control"] = "local"
-        cfg["auto_load_model"] = True
-        cfg["llama_bin"] = llama_bin
-        cfg["models"] = models
-        cfg["model_slots"] = slots
-        cfg["embed_enabled"] = bool(cfg.get("embed_enabled", False)) and (Path(cfg["models_dir"]) / cfg.get("embed_model_file", "")).is_file()
+        ggufs = discovery.find_gguf_files(
+            extra_dirs=[cfg.get("models_dir"), Path.home() / "ThothModels", Path.home() / "models"],
+            limit=20)
+        def_path = args.model_default
+        used_running = False
+        if (not def_path and not args.llama_bin and llama_info.get("detected")
+                and not ggufs):
+            if assume or _ask_yes(
+                    f"Detected running llama-server at {llama_info['url']} serving "
+                    f"{llama_info['models'][0]}. Use it directly?", True, False):
+                ctx = int(args.provider_context or (cfg.get("provider") or {}).get("context") or 16384)
+                _configure_local_provider(cfg, llama_info["url"], llama_info["models"][0],
+                                          ctx, "llama-server, local")
+                log(f"Using detected llama-server: {cfg['provider']['base_url']} · "
+                    f"model {llama_info['models'][0]}")
+                used_running = True
+        if not used_running:
+            if ggufs:
+                if assume and not def_path:
+                    def_path = ggufs[0]["path"]
+                    log(f"Auto-selected GGUF model: {def_path}")
+                elif not def_path:
+                    opts = [{"id": g["path"], "label": g["name"],
+                             "notes": f"{Path(g['path']).parent} · {_fmt_bytes(g['bytes'])}"}
+                            for g in ggufs]
+                    opts.append({"id": "__manual__", "label": "Enter a GGUF path manually"})
+                    pick = _ask_choice("Detected GGUF files — choose default model:", opts, 0)
+                    def_path = "" if pick == "__manual__" else pick
+            llama_bin = args.llama_bin or _ask(
+                f"llama-server binary or path [{cfg.get('llama_bin') or 'llama-server'}]: ",
+                cfg.get("llama_bin") or "llama-server", assume)
+            if not def_path:
+                def_path = _ask("Path to default GGUF model: ", "", assume)
+            comp_path = args.model_compact or _ask(
+                "Path to compact GGUF model (blank = same as default): ", def_path or "", assume)
+            if not def_path:
+                log("BYO local setup needs a GGUF path for the default slot.")
+                return 2
+            def_p = Path(def_path).expanduser()
+            comp_p = Path(comp_path or def_path).expanduser()
+            for p in (def_p, comp_p):
+                if not p.is_file():
+                    log(f"warning: model file not found yet: {p}")
+            ngl = 0 if rec["tier"] == "mobile" else 99
+            models = {
+                "byo-default": {"label": def_p.stem, "file": def_p.name, "path": str(def_p),
+                                "context": 16384, "threads": max(1, min(8, os.cpu_count() or 4)),
+                                "ubatch": 256, "kv_type": "q4_0", "ngl": ngl},
+            }
+            slots = {"default": "byo-default", "compact": "byo-default"}
+            if comp_p != def_p:
+                models["byo-compact"] = {"label": comp_p.stem, "file": comp_p.name, "path": str(comp_p),
+                                         "context": 16384, "threads": max(1, min(8, os.cpu_count() or 4)),
+                                         "ubatch": 256, "kv_type": "q4_0", "ngl": ngl}
+                slots["compact"] = "byo-compact"
+            cfg["backend"] = "local"
+            cfg["model_control"] = "local"
+            cfg["auto_load_model"] = True
+            cfg["llama_bin"] = llama_bin
+            cfg["models"] = models
+            cfg["model_slots"] = slots
+            cfg["embed_enabled"] = bool(cfg.get("embed_enabled", False)) and (Path(cfg["models_dir"]) / cfg.get("embed_model_file", "")).is_file()
     else:
         tier_id = args.tier or (rec["tier"] if assume else _ask_choice(
             "Model tier:", [{"id": t["id"], "label": t["label"], "notes": t.get("notes", "")} for t in cat["tiers"]],
@@ -414,7 +543,8 @@ def cmd_healthcheck(args):
         m = ModelManager(cfg)
         st = m.status()
         if cfg.get("backend") == "provider":
-            add(st["healthy"], "provider backend configured",
+            local = bool((cfg.get("provider") or {}).get("local"))
+            add(st["healthy"], "local endpoint configured" if local else "provider backend configured",
                 f"{st.get('alias') or ''} @ {(cfg.get('provider') or {}).get('base_url','')}", warn=False)
         else:
             add(st["healthy"], "local model backend healthy",
@@ -431,6 +561,38 @@ def cmd_healthcheck(args):
             log(f"{level}  {name}" + (f": {detail}" if detail else ""))
     log(f"\n{'HEALTHY' if failed == 0 else 'UNHEALTHY'}: {len(checks) - failed} checks passed")
     return 0 if failed == 0 else 1
+
+
+def cmd_discover(args):
+    ollama = discovery.detect_ollama(args.ollama_url)
+    llama = discovery.detect_llama_server()
+    ggufs = discovery.find_gguf_files(extra_dirs=[args.search_dir] if args.search_dir else None,
+                                      limit=args.limit)
+    if args.json:
+        log(json.dumps({"ollama": ollama, "llama_server": llama, "gguf": ggufs}, indent=2))
+        return 0
+    if ollama.get("detected"):
+        log(f"Ollama: detected at {ollama['url']}")
+        if ollama.get("models"):
+            for m in ollama["models"]:
+                extra = " · ".join(x for x in (m.get("parameter_size"), m.get("quantization"),
+                                               _fmt_bytes(m.get("size"))) if x)
+                log(f"  - {m['name']}" + (f" ({extra})" if extra else ""))
+        else:
+            log("  (no models pulled yet)")
+    else:
+        log(f"Ollama: not detected at {ollama.get('url')} ({ollama.get('error') or 'unreachable'})")
+    if llama.get("detected"):
+        log(f"llama-server: detected at {llama['url']} serving {', '.join(llama.get('models') or [])}")
+    else:
+        log("llama-server: not detected at http://127.0.0.1:8080")
+    if ggufs:
+        log("GGUF files found:")
+        for g in ggufs:
+            log(f"  - {g['path']} ({_fmt_bytes(g['bytes'])})")
+    else:
+        log("GGUF files: none found in common folders")
+    return 0
 
 
 def cmd_models(args):
@@ -454,7 +616,7 @@ def main(argv=None):
     sp.add_argument("--config")
     sp.add_argument("--yes", action="store_true", help="accept defaults without prompts")
     sp.add_argument("--vault")
-    sp.add_argument("--backend", choices=["local", "byo", "provider"])
+    sp.add_argument("--backend", choices=["local", "byo", "ollama", "provider"])
     sp.add_argument("--tier")
     sp.add_argument("--flavor", choices=["standard", "creative"])
     sp.add_argument("--no-download", action="store_true")
@@ -465,6 +627,9 @@ def main(argv=None):
     sp.add_argument("--provider-model")
     sp.add_argument("--provider-key")
     sp.add_argument("--provider-context", type=int)
+    sp.add_argument("--ollama-url")
+    sp.add_argument("--ollama-model")
+    sp.add_argument("--ollama-context", type=int)
     sp.add_argument("--llama-bin")
     sp.add_argument("--model-default")
     sp.add_argument("--model-compact")
@@ -484,6 +649,13 @@ def main(argv=None):
     hp = sub.add_parser("healthcheck", help="check config, vault, backend, tools")
     hp.add_argument("--config")
     hp.set_defaults(func=cmd_healthcheck)
+
+    dp = sub.add_parser("discover", help="auto-detect Ollama, llama-server, and local GGUF models")
+    dp.add_argument("--ollama-url")
+    dp.add_argument("--search-dir")
+    dp.add_argument("--limit", type=int, default=25)
+    dp.add_argument("--json", action="store_true")
+    dp.set_defaults(func=cmd_discover)
 
     mp = sub.add_parser("models", help="show the model catalog")
     mp.add_argument("-v", "--verbose", action="store_true")

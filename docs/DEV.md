@@ -13,6 +13,7 @@ thoth/
 │  ├─ config.py        config.json + THOTH_* env overrides + save_config
 │  ├─ paths.py         OS config/data directories
 │  ├─ hardware.py      GPU/RAM/disk detection + tier recommendation
+│  ├─ discovery.py     local Ollama/llama-server/GGUF auto-detection
 │  ├─ tools.py         PDF/voice tool detection + portable installers
 │  ├─ models.py        local llama-server lifecycle (one chat model at a time)
 │  ├─ embeddings.py    local nomic embed server lifecycle
@@ -49,6 +50,7 @@ first-run setup wizard and includes `skills_dir` (default `<vault>/00-system/ski
 
 ## APIs (local only)
 
+- CLI `thoth discover [--json]` prints detected Ollama models, running llama-server, and GGUF files
 - `GET /api/health`, `GET /api/status`, `GET /api/models` (includes `model_slots`)
 - `GET/POST/PUT/DELETE /api/profiles[...]`; `GET /api/profiles/<id>/export?format=json|md`
 - `GET /api/skills`, `GET/PUT/DELETE /api/skills/<id>`, `POST /api/skills/import` (`{source}`)
@@ -105,7 +107,9 @@ The suite uses fake llama-server/voice/provider services and temporary vaults; n
 network is needed. Run `python3 tools/release_audit.py` from the repository root to check the
 public tree for disallowed personal data/binaries when preparing a release. Phase 1 tests live in
 `thoth/tests/test_phase1.py`; Phase 2 tests (skills, tools, cards, Roleplay & Scene, manuscript
-append flows, log export) live in `thoth/tests/test_phase2.py`.
+append flows, log export) live in `thoth/tests/test_phase2.py`; Phase 3 discovery/Ollama tests live
+in `thoth/tests/test_phase3.py`. CI runs the suite and release audit on Linux, Windows, and macOS
+(`.github/workflows/ci.yml`).
 
 ## Public/private workflow
 
@@ -117,6 +121,7 @@ repository.
 ## Roadmap
 
 Phase 0: public scaffold, sanitized core, templates/profiles, audit. Phase 1: portable core, setup
-scripts, model catalog/hardware detection, providers, dependency installers. Phase 2 (current):
-skills/tools registry and profile GUI, character cards, Roleplay & Scene, log export, manuscript
-editor. Phase 3: desktop v1 parity, docs, release. Phase 4: separate Android track.
+scripts, model catalog/hardware detection, providers, dependency installers. Phase 2: skills/tools
+registry and profile GUI, character cards, Roleplay & Scene, log export, manuscript editor.
+Phase 3 (current release candidate): local Ollama/BYO autodetect, docs/help, model eval status,
+CI + release archive tooling, OS smoke tests before publishing. Phase 4: separate Android track.

@@ -17,8 +17,9 @@ Setup detects GPU vendor/VRAM and system RAM and recommends a tier (overridable)
 | `gpu24` | 24 GB VRAM | Qwen3.5-35B-A3B UD-IQ4_XS | Qwen3.5-9B Q8_0 |
 
 Notes:
-- 8 GB/16 GB/24 GB picks are provisional pending the reproducible tier eval (`tools/eval_models.py`
-  planned); they are realistic fits from current VRAM measurements, not guesses.
+- 8 GB/16 GB/24 GB picks are provisional pending reproducible real-hardware runs; see
+  `docs/MODEL-EVALS.md` for the current evaluation status and smoke checklist. They are realistic
+  fits from VRAM measurements, not benchmark claims.
 - Apple unified memory uses an effective GPU budget (~60% of installed RAM).
 - Setup asks **Standard** (official aligned Qwen) vs **Creative** (community
   uncensored/abliterated) flavor and maps the default/compact slots accordingly.
@@ -27,8 +28,17 @@ Notes:
 
 ## BYO and provider
 
+- **Auto-detection:** setup probes local Ollama (`OLLAMA_HOST` or `http://127.0.0.1:11434`),
+  a running `llama-server`, and nearby `.gguf` files (`~/Downloads`, `~/Models`, `~/models`,
+  `~/Documents`, `~/ThothModels`; override with `THOTH_GGUF_SEARCH_DIRS`). `thoth discover`
+  prints the same detection results, with `--json` for scripting.
 - **BYO local:** pass your own `llama-server` binary path and GGUF files; setup writes model
-  entries with absolute paths and sets GPU layers for the detected tier.
+  entries with absolute paths and sets GPU layers for the detected tier. Nearby GGUF files are
+  offered as a list; a running llama-server can be used directly as a local endpoint when no GGUF
+  path is supplied.
+- **Ollama:** choose the detected Ollama option (or `--backend ollama --ollama-model NAME`) to
+  use Ollama's local OpenAI-compatible `/v1` endpoint without a remote warning. See
+  `docs/PROVIDERS.md`.
 - **Provider:** configure an OpenAI-compatible base URL/model/key; see `docs/PROVIDERS.md`.
 
 ## Catalog maintenance

@@ -7,10 +7,13 @@ and citations, approval-only editing, PDF building, voice mode, reusable skills,
 profile-specific tools. It is designed to run locally on Linux, macOS, and Windows with no
 required cloud services.
 
-> **Project status:** Phase 2 — portable core, setup/launcher scripts, model catalog/hardware
-> detection, provider support, PDF/voice dependency installers, skills/tools registry with profile
-> GUI, character cards, Roleplay & Scene, log export, and Manuscript Editor are implemented. The
-> full plan is in [`PLAN.md`](PLAN.md); desktop docs/release polish and packaging come in Phase 3.
+> **Project status:** Phase 3 release candidate — portable core, setup/launcher scripts, model
+> catalog/hardware detection, local Ollama/BYO auto-detection, provider support, PDF/voice
+> dependency installers, skills/tools registry with profile GUI, character cards, Roleplay &
+> Scene with hidden planning, log export, and Manuscript Editor are implemented. The full plan is
+> in [`PLAN.md`](PLAN.md); public release publishing is pending OS smoke-test sign-off.
+
+![Thoth Workbench main screen](docs/screenshots/main-thoth-theme.png)
 
 ## What it is for
 
@@ -52,9 +55,13 @@ examples/vault/          starter vault sample
 tools/                   release audit and developer utilities
 ```
 
-See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands, and
-[`docs/SKILLS.md`](docs/SKILLS.md) for skills, tools, character cards, Roleplay & Scene, log
-export, and the Manuscript Editor workflow.
+More screenshots (including the character-card editor) are in [`docs/screenshots/`](docs/screenshots/).
+See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands,
+[`docs/HELP.md`](docs/HELP.md) for the UI guide, and [`docs/SKILLS.md`](docs/SKILLS.md) for
+skills, tools, character cards, Roleplay & Scene, log export, and the Manuscript Editor workflow.
+Additional guides: [`GAME-SCRIPT-LAB.md`](docs/GAME-SCRIPT-LAB.md),
+[`MODEL-EVALS.md`](docs/MODEL-EVALS.md), [`RELEASE.md`](docs/RELEASE.md), and
+[`TESTING-WINDOWS.md`](docs/TESTING-WINDOWS.md).
 
 ## Quick start
 
@@ -70,11 +77,12 @@ powershell -ExecutionPolicy Bypass -File .\bin\setup.ps1
 .\bin\thoth.cmd run
 ```
 
-Setup detects your hardware and recommends a Qwen3.5 model tier, lets you choose Standard vs
-Creative flavor (or BYO local/provider), and offers to install portable PDF (Pandoc + Tectonic)
-and voice (ffmpeg + whisper.cpp + Piper) tools. If you skip optional tools, the UI warns which
-features will remain unavailable. See `docs/SETUP-{LINUX,MACOS,WINDOWS}.md`,
-`docs/MODELS.md`, and `docs/PROVIDERS.md`.
+Setup detects your hardware and recommends a Qwen3.5 model tier, auto-detects a running local
+Ollama instance (models via `/api/tags`), a running `llama-server`, and nearby GGUF files, lets
+you choose Standard vs Creative flavor (or BYO/Ollama/provider), and offers to install portable
+PDF (Pandoc + Tectonic) and voice (ffmpeg + whisper.cpp + Piper) tools. If you skip optional
+tools, the UI warns which features will remain unavailable. See
+`docs/SETUP-{LINUX,MACOS,WINDOWS}.md`, `docs/MODELS.md`, and `docs/PROVIDERS.md`.
 
 Useful commands:
 
@@ -82,6 +90,7 @@ Useful commands:
 thoth setup          # reconfigure models/backend/optional tools
 thoth run            # start the app
 thoth healthcheck    # check config, vault, backend, tools
+thoth discover       # auto-detect Ollama, llama-server, and nearby GGUF files
 thoth models -v      # show the model catalog
 ```
 

@@ -50,12 +50,14 @@ def llm_headers(cfg):
 def provider_public(cfg):
     prov = cfg.get("provider") or {}
     enabled = is_provider(cfg)
+    local = bool(prov.get("local", False))
     return {
         "enabled": enabled,
         "base_url": str(prov.get("base_url") or ""),
         "model": str(prov.get("model") or ""),
         "context": int(prov.get("context", 16384) or 16384),
         "warn_on_vault_send": bool(prov.get("warn_on_vault_send", True)),
+        "local": local,
         "has_key": bool(prov.get("api_key")),
     }
 

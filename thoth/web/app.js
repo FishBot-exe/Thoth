@@ -656,7 +656,9 @@
       if (st.alias) {
         let label = st.model_label || shortAlias(st.alias);
         const ctx = st.context ? `${Math.round(st.context / 1024)}K` : "";
-        if (st.backend === "provider") label += " · remote";
+        if (st.backend === "provider") {
+          label += (st.provider && st.provider.local) ? " · local endpoint" : " · remote";
+        }
         setStatus(st.healthy ? "ok" : "busy", [label, ctx, mem].filter(Boolean).join(" · "), st.alias || "");
       } else {
         setStatus("idle", ["No model loaded", mem].filter(Boolean).join(" · "), "Model loads when you send a message");
@@ -910,7 +912,7 @@
     const p1 = document.createElement("p");
     p1.textContent = state.mode === "one_shot"
       ? "Each message is answered independently — no earlier context is sent."
-      : "Your conversation stays on this phone. Messages are sent only to the local model.";
+      : "Your conversation stays on this device. Messages go only to the model backend you configured.";
     const p2 = document.createElement("p");
     p2.textContent = state.mode === "one_shot"
       ? "Vault tools are available: answers can search the vault and cite real sources. Edits become proposals for your approval."
@@ -1176,7 +1178,7 @@
   // ---- provider warning --------------------------------------------------
   function providerNeedsWarning() {
     const p = state.status && state.status.provider;
-    return Boolean(p && p.enabled && p.warn_on_vault_send);
+    return Boolean(p && p.enabled && p.warn_on_vault_send && !p.local);
   }
 
   function askProviderWarning() {

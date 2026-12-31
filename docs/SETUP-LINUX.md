@@ -29,9 +29,12 @@ After setup, `bin/thoth run` starts the local server and opens the browser UI.
 ## Backends
 
 - **Lightweight local models** — recommended by hardware tier (mobile/CPU, 8, 12, 16, 24 GB).
-- **BYO local** — point to your own `llama-server` binary and GGUF files.
+- **Auto-detected Ollama** — if Ollama is running (`OLLAMA_HOST` or `127.0.0.1:11434`), setup
+  lists its models and configures a local OpenAI-compatible endpoint without remote warnings.
+- **BYO local** — choose from auto-detected nearby GGUF files or enter your own `llama-server`
+  path; a running llama-server can also be used directly.
 - **Provider** — OpenAI-compatible base URL/model/key; warns before sending vault content off
-  device (with a “don’t warn again” checkbox).
+  device (with a “don’t warn again” checkbox). Local endpoints marked `local` do not warn.
 
 ## CLI reference
 
@@ -39,6 +42,7 @@ After setup, `bin/thoth run` starts the local server and opens the browser UI.
 ./bin/thoth setup        # re-run configuration/install
 ./bin/thoth run          # start server + open browser UI
 ./bin/thoth healthcheck  # config, vault, backend, PDF/voice tools
+./bin/thoth discover     # auto-detect Ollama, llama-server, GGUF files
 ./bin/thoth models -v    # show model catalog and sizes
 ```
 
