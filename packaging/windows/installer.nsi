@@ -28,6 +28,7 @@ SetCompressor /SOLID lzma
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION ShowReadme
 
 !insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_LICENSE "${APP_STAGE}\LICENSE"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES

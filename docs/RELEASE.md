@@ -1,8 +1,9 @@
 # Release Checklist & Process
 
-This document covers building and verifying a source release **before** publishing it. The public
-release should only be tagged/published after the maintainer has signed off on the OS smoke
-tests below.
+This document covers building and verifying a source release **before** publishing it. Stable
+releases should be tagged/published after the maintainer has signed off on the OS smoke tests
+below; public preview releases may be published earlier with known limitations documented in
+the release notes.
 
 ## 1. Pre-release checks
 

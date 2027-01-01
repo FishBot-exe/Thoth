@@ -1,13 +1,25 @@
 # Packaged Installers
 
-For release artifacts, `tools/build_installers.py` builds a self-contained Windows installer and
-a Linux installer archive. Both bundle a SHA-256-verified portable Python runtime so testers do
-not need Python preinstalled. No models, PDF/voice tools, reference library data, or prebuilt
+## Download
+
+Prebuilt installers are published on
+[GitHub Releases](https://github.com/FishBot-exe/Thoth/releases/latest). Each release includes
+`Thoth-Workbench-Setup-v<VERSION>.exe`, `Thoth-Workbench-Linux-x86_64-v<VERSION>.tar.gz`,
+source archives, and `SHA256SUMS.txt`.
+
+## Build
+
+`tools/build_installers.py` builds a self-contained Windows installer and a Linux installer
+archive. Both bundle a SHA-256-verified portable Python runtime so testers do not need Python
+preinstalled. No models, PDF/voice tools, reference library data, or prebuilt
 indexes are bundled; first-run setup downloads optional components with user consent.
 
 ## Windows (NSIS `.exe`)
 
 Artifact: `Thoth-Workbench-Setup-v<VERSION>.exe`
+
+The installer is not code-signed yet. Windows SmartScreen may require **More info → Run anyway**
+after verifying the release checksum.
 
 - Per-user install under `%LOCALAPPDATA%\Programs\Thoth Workbench`; no administrator rights.
 - Bundles `runtime\python\python.exe`; launchers automatically prefer the bundled runtime.

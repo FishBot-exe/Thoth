@@ -7,11 +7,13 @@ and citations, approval-only editing, PDF building, voice mode, reusable skills,
 profile-specific tools. It is designed to run locally on Linux, macOS, and Windows with no
 required cloud services.
 
-> **Project status:** Phase 3 release candidate — portable core, setup/launcher scripts, model
+> **Project status:** v0.3.0 public preview — portable core, setup/launcher scripts, model
 > catalog/hardware detection, local Ollama/BYO auto-detection, provider support, PDF/voice
 > dependency installers, skills/tools registry with profile GUI, character cards, Roleplay &
-> Scene with hidden planning, log export, and Manuscript Editor are implemented. The full plan is
-> in [`PLAN.md`](PLAN.md); public release publishing is pending OS smoke-test sign-off.
+> Scene with hidden planning, log export, and Manuscript Editor are implemented. Windows and
+> Linux packaged installers are available on
+> [GitHub Releases](https://github.com/FishBot-exe/Thoth/releases/latest); platform acceptance
+> testing is ongoing. The full plan is in [`PLAN.md`](PLAN.md).
 
 ![Thoth Workbench main screen](docs/screenshots/main-thoth-theme.png)
 
@@ -64,7 +66,21 @@ Additional guides: [`INSTALLERS.md`](docs/INSTALLERS.md),
 [`MODEL-EVALS.md`](docs/MODEL-EVALS.md), [`RELEASE.md`](docs/RELEASE.md), and
 [`TESTING-WINDOWS.md`](docs/TESTING-WINDOWS.md).
 
-## Quick start
+## Download and install
+
+Prebuilt installers are on the
+[Releases page](https://github.com/FishBot-exe/Thoth/releases/latest):
+
+- **Windows 11**: download `Thoth-Workbench-Setup-v0.3.0.exe`, run it, and leave **Run Thoth
+  Workbench setup wizard now** checked on the finish page. No Python install is required. The
+  installer is currently unsigned, so Windows SmartScreen may show an **Unknown publisher**
+  warning; verify the SHA-256 checksum from the release before running it.
+- **Linux x86_64**: download `Thoth-Workbench-Linux-x86_64-v0.3.0.tar.gz`, extract it, and run
+  `./thoth-workbench/install.sh`. See [`docs/INSTALLERS.md`](docs/INSTALLERS.md) for details.
+
+The in-app **Logs** button copies or downloads redacted diagnostics for bug reports.
+
+## Quick start from source
 
 **Linux / macOS**
 ```bash

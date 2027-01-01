@@ -19,12 +19,18 @@ The web UI and PDF templates bundle the following fonts locally so the app works
 Each font is licensed under the SIL Open Font License, Version 1.1. License copies are in
 [`licenses/fonts/`](licenses/fonts/).
 
-## Runtime tools and models (not bundled)
+## Runtime tools and models
 
-Setup/download helpers may fetch the following components at the user's request. They are not
-redistributed in this repository and remain under their own upstream licenses:
+The packaged Windows and Linux installers bundle a portable **Python 3.12 runtime** from
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone), including
+Python and pip under the Python Software Foundation License and their bundled third-party
+licenses. The runtime's own license files are included under `runtime/python/` in the installed
+app, and a copy of the Python license is in [`licenses/PYTHON-LICENSE.txt`](licenses/PYTHON-LICENSE.txt).
 
-- **Python runtime** (python-build-standalone, when bootstrapped) — Python Software Foundation License
+All other runtime tools and models below are **not bundled** in this repository or in the
+installers. Setup/download helpers may fetch them at the user's request, and they remain under
+their own upstream licenses:
+
 - **llama.cpp / llama-server** — MIT License
 - **Pandoc** — GPL-2.0-or-later (downloaded separately; invoked as an external tool)
 - **Tectonic** — upstream license applies (downloaded separately)
