@@ -17,6 +17,8 @@ repository on the gaming drive over Ethernet (a mapped drive or a UNC path such 
    .\bin\thoth.cmd discover
    .\bin\thoth.cmd discover --json
    ```
+   If direct execution is blocked on the mapped/UNC share, use `cmd /c .\bin\thoth.cmd ...`
+   or `powershell -ExecutionPolicy Bypass -File .\bin\thoth.ps1 ...`.
 
 ## Installer / setup
 

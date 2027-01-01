@@ -30,8 +30,14 @@ powershell -ExecutionPolicy Bypass -File .\tools\windows_smoke.ps1 -TestPdf -Tes
 PowerShell launcher alternative:
 
 ```powershell
-.\bin\thoth.ps1 run
+powershell -ExecutionPolicy Bypass -File .\bin\thoth.ps1 run
 ```
+
+If Windows blocks direct execution of scripts on a mapped/UNC network share, invoke them through
+PowerShell with `-ExecutionPolicy Bypass -File` (or `cmd /c .\bin\thoth.cmd run`) as shown
+above, or copy the repository to a local folder. The repository marks the Windows `.ps1`/`.cmd`
+helpers executable for SMB/UNC shares, but Windows execution policy still applies to direct
+PowerShell script invocation.
 
 If PDF or voice tool installation is declined or fails, the UI shows which feature is
 unavailable and why; all other features continue to work. Provider mode warns before sending
