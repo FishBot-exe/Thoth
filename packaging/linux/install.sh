@@ -5,8 +5,28 @@ PREFIX="${THOTH_INSTALL_DIR:-$HOME/.local/share/thoth-workbench}"
 BIN_DIR="${HOME}/.local/bin"
 APPS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$PREFIX" "$BIN_DIR" "$APPS_DIR"
+EXISTING=0
+if [ -d "$PREFIX/thoth" ]; then
+  EXISTING=1
+  echo "Existing Thoth Workbench installation found at: $PREFIX"
+  read -r -p "Upgrade/reinstall program files in place? Your vault, config, models, tools and data are preserved. [Y/n] " ANSWER || ANSWER=""
+  case "$ANSWER" in n|N|no|NO) echo "Cancelled."; exit 1 ;; esac
+fi
 cp -a "$SRC/." "$PREFIX/"
 rm -f "$PREFIX/install.sh"
+
+if [ "$EXISTING" = "1" ]; then
+  read -r -p "Back up existing vault profiles (if configured)? [Y/n] " BACKUP_ANSWER || BACKUP_ANSWER=""
+  case "$BACKUP_ANSWER" in n|N|no|NO) ;; *)
+    "$PREFIX/runtime/python/bin/python3" "$PREFIX/thoth/cli.py" profiles backup || true
+    ;;
+  esac
+  read -r -p "Update bundled starter profiles to this version? Custom profiles are untouched and a backup is created first. [y/N] " UPDATE_ANSWER || UPDATE_ANSWER=""
+  case "$UPDATE_ANSWER" in y|Y|yes|YES)
+    "$PREFIX/runtime/python/bin/python3" "$PREFIX/thoth/cli.py" profiles sync --update-defaults || true
+    ;;
+  esac
+fi
 cat > "$BIN_DIR/thoth-workbench" <<EOF
 #!/usr/bin/env sh
 exec "$PREFIX/bin/thoth" "\$@"
