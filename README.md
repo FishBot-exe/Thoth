@@ -59,7 +59,8 @@ More screenshots (including the character-card editor) are in [`docs/screenshots
 See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands,
 [`docs/HELP.md`](docs/HELP.md) for the UI guide, and [`docs/SKILLS.md`](docs/SKILLS.md) for
 skills, tools, character cards, Roleplay & Scene, log export, and the Manuscript Editor workflow.
-Additional guides: [`GAME-SCRIPT-LAB.md`](docs/GAME-SCRIPT-LAB.md),
+Additional guides: [`INSTALLERS.md`](docs/INSTALLERS.md),
+[`GAME-SCRIPT-LAB.md`](docs/GAME-SCRIPT-LAB.md),
 [`MODEL-EVALS.md`](docs/MODEL-EVALS.md), [`RELEASE.md`](docs/RELEASE.md), and
 [`TESTING-WINDOWS.md`](docs/TESTING-WINDOWS.md).
 
@@ -83,6 +84,11 @@ you choose Standard vs Creative flavor (or BYO/Ollama/provider), and offers to i
 PDF (Pandoc + Tectonic) and voice (ffmpeg + whisper.cpp + Piper) tools. If you skip optional
 tools, the UI warns which features will remain unavailable. See
 `docs/SETUP-{LINUX,MACOS,WINDOWS}.md`, `docs/MODELS.md`, and `docs/PROVIDERS.md`.
+
+Packaged installers (a self-contained Windows setup `.exe` and a Linux installer `.tar.gz`) can
+be built with `python3 tools/build_installers.py`; see [`docs/INSTALLERS.md`](docs/INSTALLERS.md)
+for build steps, install layout, and manual test checklists. The app's **Logs** button provides
+redacted diagnostics/logs for test reports.
 
 Useful commands:
 

@@ -4,7 +4,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OS="$(uname -s)"
 if [ "$OS" = "Darwin" ]; then DATA_DIR="$HOME/Library/Application Support/Thoth"; else DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/thoth"; fi
 PY=""
-if [ -x "$DATA_DIR/runtime/python/bin/python3" ]; then
+if [ -x "$ROOT/runtime/python/bin/python3" ]; then
+  PY="$ROOT/runtime/python/bin/python3"
+elif [ -x "$DATA_DIR/runtime/python/bin/python3" ]; then
   PY="$DATA_DIR/runtime/python/bin/python3"
 elif command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' 2>/dev/null; then
   PY="$(command -v python3)"

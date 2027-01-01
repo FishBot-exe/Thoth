@@ -21,6 +21,13 @@ python3 tools/release_audit.py --root . --denylist /path/to/private-denylist.txt
 - Docs are current: `README.md`, `docs/QUICKSTART.md`, OS setup guides, `MODELS.md`,
   `PROVIDERS.md`, `SKILLS.md`, `HELP.md`, `GAME-SCRIPT-LAB.md`, `MODEL-EVALS.md`, `DEV.md`.
 
+## 1b. Build packaged installers
+
+For end-user installers, build the self-contained Windows `.exe` and Linux `.tar.gz` installer
+with `python3 tools/build_installers.py` (see `docs/INSTALLERS.md`). Test the Windows installer on
+Windows 11 and the Linux `install.sh` on Linux before publishing. Packaging does not include
+models or optional tool binaries.
+
 ## 2. Build release archives
 
 Use the helper (writes outside the repo so audit stays clean):

@@ -16,7 +16,7 @@ from pathlib import Path
 TEXT_EXTS = {
     ".py", ".md", ".txt", ".json", ".js", ".css", ".html", ".svg", ".webmanifest",
     ".sh", ".ps1", ".cmd", ".bat", ".yml", ".yaml", ".toml", ".cfg", ".ini",
-    ".sty", ".tex", ".gitignore", ".gitattributes",
+    ".sty", ".tex", ".gitignore", ".gitattributes", ".nsi", ".desktop",
 }
 BINARY_EXTS = {".png", ".ttf", ".otf", ".jpg", ".jpeg", ".ico", ".woff", ".woff2"}
 FORBIDDEN_EXTS = {

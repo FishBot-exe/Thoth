@@ -5,10 +5,15 @@ if (-not $LocalData) { $LocalData = [Environment]::GetFolderPath("LocalApplicati
 $DataDir = Join-Path $LocalData "Thoth"
 $RuntimeDir = Join-Path $DataDir "runtime"
 $RuntimePy = Join-Path $RuntimeDir "python\python.exe"
+$BundledPy = Join-Path $Root "runtime\python\python.exe"
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 $Py = $null
 $pre = @()
-if (Test-Path $RuntimePy) {
+if (Test-Path $BundledPy) {
+  & $BundledPy -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" 2>$null
+  if ($LASTEXITCODE -eq 0) { $Py = $BundledPy }
+}
+if (-not $Py -and (Test-Path $RuntimePy)) {
   & $RuntimePy -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" 2>$null
   if ($LASTEXITCODE -eq 0) { $Py = $RuntimePy }
 }

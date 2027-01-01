@@ -6,8 +6,11 @@ MACHINE="$(uname -m)"
 if [ "$OS" = "Darwin" ]; then DATA_DIR="$HOME/Library/Application Support/Thoth"; else DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/thoth"; fi
 RUNTIME_DIR="$DATA_DIR/runtime"
 RUNTIME_PY="$RUNTIME_DIR/python/bin/python3"
+BUNDLED_PY="$ROOT/runtime/python/bin/python3"
 PY=""
-if [ -x "$RUNTIME_PY" ] && "$RUNTIME_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' 2>/dev/null; then
+if [ -x "$BUNDLED_PY" ] && "$BUNDLED_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' 2>/dev/null; then
+  PY="$BUNDLED_PY"
+elif [ -x "$RUNTIME_PY" ] && "$RUNTIME_PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' 2>/dev/null; then
   PY="$RUNTIME_PY"
 elif command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)' 2>/dev/null; then
   PY="$(command -v python3)"

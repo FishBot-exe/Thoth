@@ -1,6 +1,14 @@
 @echo off
 setlocal EnableDelayedExpansion
 set "ROOT=%~dp0.."
+set "BUNDLED=%ROOT%\runtime\python\python.exe"
+if exist "%BUNDLED%" (
+  "%BUNDLED%" -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" >nul 2>nul
+  if not errorlevel 1 (
+    "%BUNDLED%" "%ROOT%\thoth\cli.py" %*
+    exit /b !ERRORLEVEL!
+  )
+)
 set "RT=%LOCALAPPDATA%\Thoth\runtime\python\python.exe"
 if exist "%RT%" (
   "%RT%" -c "import sys; sys.exit(0 if sys.version_info >= (3,11) else 1)" >nul 2>nul
