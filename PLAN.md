@@ -25,15 +25,17 @@ profile-specific tools.
 
 ### Licensing and distribution
 
-- Original **code:** PolyForm Noncommercial 1.0.0 (`PolyForm-Noncommercial-1.0.0`).
-- Original **docs and art:** Creative Commons Attribution-NonCommercial-ShareAlike 4.0
-  (CC BY-NC-SA 4.0).
+- Original **code:** PolyForm Shield 1.0.0 (`PolyForm-Shield-1.0.0`). Commercial use is
+  permitted, including paid creative work; providing a competing product is not.
+- Original **docs and art:** Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0).
 - Third-party components retain their own licenses; maintain
   `THIRD_PARTY_NOTICES.md` (fonts under OFL, llama.cpp and other dependencies, model licenses,
   downloadable reference content licenses).
-- README accurately describes the project as **source-available, noncommercial** rather than
-  OSI open source, since noncommercial terms restrict commercial use.
-- Free to use and share for noncommercial purposes; optional donation link only, no paywalls.
+- README accurately describes the project as **source-available** rather than OSI open source;
+  commercial use is allowed except for competing products.
+- Users own the work they create with Thoth and may sell it commercially; the project claims no
+  ownership or license in user-created content.
+- Free to use and share under these licenses; optional donation link only, no paywalls.
 - No model weights, personal vault data, user PDFs, prebuilt library indexes, or private edition
   content in the public repository.
 
@@ -97,10 +99,10 @@ Setup offers three choices, swappable later from config/UI:
 thoth-workbench/
 ├─ PLAN.md                       this plan (may move under docs/ later)
 ├─ README.md                     quick start, screenshots, donation link
-├─ LICENSE                       PolyForm Noncommercial 1.0.0 (code)
+├─ LICENSE                       PolyForm Shield 1.0.0 (code)
 ├─ THIRD_PARTY_NOTICES.md        third-party licenses and attributions
 ├─ docs/
-│  ├─ LICENSE-CONTENT.md         CC BY-NC-SA 4.0 for original docs/art
+│  ├─ LICENSE-CONTENT.md         CC BY-SA 4.0 for original docs/art
 │  ├─ MANUAL.md / QUICKREF.md
 │  ├─ SETUP-LINUX.md / SETUP-MACOS.md / SETUP-WINDOWS.md
 │  ├─ MODELS.md                  shelf, tiers, context budgets, eval results
@@ -487,7 +489,7 @@ the end of a working document, get proofreading help, and optionally append it u
   donation link, public/private edition distinction (no private content).
 - Per-OS setup guides; model/provider guide; skills guide; character-card guide; manual/quickref;
   generic game-script lab how-to; themes developer guide; DEV architecture/API/testing guide.
-- `LICENSE` (PolyForm Noncommercial 1.0.0), content license notice (CC BY-NC-SA 4.0),
+- `LICENSE` (PolyForm Shield 1.0.0), content license notice (CC BY-SA 4.0), user-work clause,
   `THIRD_PARTY_NOTICES.md`, font licenses, generated-asset provenance.
 - `tools/release_audit.py`: deny list for private edition terms/content, personal paths/names,
   secrets, large binaries, vault/library data, PDFs; check expected licenses/notices; run in CI.

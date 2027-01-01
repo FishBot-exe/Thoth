@@ -30,7 +30,7 @@ FORBIDDEN_NAMES = {
 }
 REQUIRED = [
     "LICENSE", "NOTICE", "README.md", "PLAN.md", "THIRD_PARTY_NOTICES.md",
-    "docs/LICENSE-CONTENT.md", "licenses/CC-BY-NC-SA-4.0.txt",
+    "docs/LICENSE-CONTENT.md", "licenses/CC-BY-SA-4.0.txt",
 ]
 GENERIC_PATTERNS = [
     (r"/media/[A-Za-z0-9_.-]+/", "absolute personal media path"),

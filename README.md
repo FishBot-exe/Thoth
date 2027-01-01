@@ -49,7 +49,7 @@ required cloud services.
 
 ```text
 PLAN.md                  implementation plan and locked decisions
-LICENSE / NOTICE         code license (PolyForm Noncommercial 1.0.0)
+LICENSE / NOTICE         code license (PolyForm Shield 1.0.0)
 docs/                    documentation and content license
 licenses/                third-party license texts (CC, OFL fonts)
 thoth/                   core Python server, web UI, book builder, library pipeline, tests
@@ -131,16 +131,23 @@ services).
 
 ## Licensing
 
-- Original code: **PolyForm Noncommercial 1.0.0** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
-  Free for noncommercial use; commercial use requires separate permission.
-- Original docs/art: **CC BY-NC-SA 4.0** — see
-  [`docs/LICENSE-CONTENT.md`](docs/LICENSE-CONTENT.md).
+- **Your work is yours.** Thoth Workbench claims no ownership, copyright, or license in the
+  prose, worldbuilding, game rules, images, or other content you create with the software. You
+  may publish, license, and sell your own work commercially — that is the point of the app.
+- Original code: **PolyForm Shield 1.0.0** — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+  Commercial use is permitted, including using Thoth for paid creative work. The main restriction
+  is that you may not use the code to provide a competing product (for example, another AI writing
+  workbench or a practical substitute for Thoth Workbench).
+- Original docs/art: **CC BY-SA 4.0** — see
+  [`docs/LICENSE-CONTENT.md`](docs/LICENSE-CONTENT.md) and
+  [`licenses/CC-BY-SA-4.0.txt`](licenses/CC-BY-SA-4.0.txt). Commercial reuse is allowed with
+  attribution and share-alike.
 - Third-party components: see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-This project is source-available and noncommercial; it is not OSI-approved open source.
+This project is source-available; it is not OSI-approved open source.
 
 ## Support
 
-Thoth Workbench is free to use and share for noncommercial purposes. If it helps your writing or
-game design and you would like to support development, an optional donation link will be added
-here — never required to use the project.
+Thoth Workbench is free to use, including for commercial creative work, under the licenses
+above. If it helps your writing or game design and you would like to support development, an
+optional donation link will be added here — never required to use the project.

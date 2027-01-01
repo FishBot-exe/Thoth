@@ -84,5 +84,5 @@ Only after sign-off:
 2. Commit any final doc/test fixes; ensure `git status` is clean.
 3. Create a signed/annotated tag (e.g. `v0.3.0`) and push.
 4. Create the GitHub release with the built archives, `SHA256SUMS.txt`, release notes, and license
-   notice links (PolyForm Noncommercial 1.0.0 code; CC BY-NC-SA 4.0 docs/art).
+   notice links (PolyForm Shield 1.0.0 code; CC BY-SA 4.0 docs/art; "your work is yours").
 5. Never attach model weights, user library data, or private edition content.

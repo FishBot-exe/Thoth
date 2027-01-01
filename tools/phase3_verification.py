@@ -285,8 +285,8 @@ def main():
     def check_license_and_readme():
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         low = readme.lower()
-        for phrase in ("polyform noncommercial 1.0.0", "cc by-nc-sa 4.0", "source-available",
-                       "noncommercial", "donation"):
+        for phrase in ("polyform shield 1.0.0", "cc by-sa 4.0", "source-available",
+                       "your work is yours", "commercial", "competing", "donation"):
             assert phrase in low, f"README does not state {phrase!r}"
         assert "screenshots/" in readme or "docs/screenshots" in readme, "README has no screenshot reference"
         for rel in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", readme):
