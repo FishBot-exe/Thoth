@@ -237,6 +237,7 @@ def compose_general_wrapper(fm, title_fallback="Document"):
         parts.append("\\thothwatermark")
         parts.append("")
 
+    bullet = " \\textbullet{} "
     if title:
         parts.append("\\begin{center}")
         parts.append(f"{{\\sffamily\\bfseries\\fontsize{{24}}{{28}}\\selectfont {tex_escape(title)}\\par}}")
@@ -247,7 +248,7 @@ def compose_general_wrapper(fm, title_fallback="Document"):
             sub_bits.append(tex_escape(version))
         if sub_bits:
             parts.append("\\vspace{4pt}")
-            parts.append(f"{{\\sffamily\\large\\color{{generalaccent}}{' \\textbullet{} '.join(sub_bits)}\\par}}")
+            parts.append(f"{{\\sffamily\\large\\color{{generalaccent}}{bullet.join(sub_bits)}\\par}}")
         if author:
             parts.append("\\vspace{4pt}")
             parts.append(f"{{\\sffamily\\normalsize\\color{{generalink}}{tex_escape(author)}\\par}}")
@@ -291,6 +292,7 @@ def compose_wrapper(fm, title_fallback="Document", template="rulebook"):
     template = normalize_template(template)
     if template == "general":
         return compose_general_wrapper(fm, title_fallback)
+    rulebook_bullet = " \\textbullet{} "
     title = str(fm.get("title") or "").strip()
     subtitle = str(fm.get("subtitle") or "").strip()
     version = str(fm.get("version") or "").strip()
@@ -332,7 +334,7 @@ def compose_wrapper(fm, title_fallback="Document", template="rulebook"):
         if version:
             sub_bits.append(tex_escape(version))
         if sub_bits:
-            parts.append(f"  {{\\sffamily\\large\\color{{rulebookmoss}}{' \\textbullet{} '.join(sub_bits)}}}")
+            parts.append(f"  {{\\sffamily\\large\\color{{rulebookmoss}}{rulebook_bullet.join(sub_bits)}}}")
         parts.append("  \\vspace*{\\fill}")
         if date:
             parts.append(f"  {{\\sffamily\\footnotesize\\color{{rulebookmargin}}{tex_escape(date)}}}")
@@ -376,7 +378,7 @@ def compose_wrapper(fm, title_fallback="Document", template="rulebook"):
             sub_bits.append(tex_escape(version))
         if sub_bits:
             parts.append("\\vspace{4pt}")
-            parts.append(f"{{\\sffamily\\large\\color{{rulebookmoss}}{' \\textbullet{} '.join(sub_bits)}\\par}}")
+            parts.append(f"{{\\sffamily\\large\\color{{rulebookmoss}}{rulebook_bullet.join(sub_bits)}\\par}}")
         if date:
             parts.append("\\vspace{2pt}")
             parts.append(f"{{\\sffamily\\small\\color{{rulebookmargin}}{tex_escape(date)}\\par}}")

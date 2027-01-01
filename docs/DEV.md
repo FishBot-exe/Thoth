@@ -108,7 +108,7 @@ network is needed. Run `python3 tools/release_audit.py` from the repository root
 public tree for disallowed personal data/binaries when preparing a release. Phase 1 tests live in
 `thoth/tests/test_phase1.py`; Phase 2 tests (skills, tools, cards, Roleplay & Scene, manuscript
 append flows, log export) live in `thoth/tests/test_phase2.py`; Phase 3 discovery/Ollama tests live
-in `thoth/tests/test_phase3.py`. CI runs the suite and release audit on Linux, Windows, and macOS
+in `thoth/tests/test_phase3.py`. CI runs the suite and release audit on Linux, Windows, and macOS with Python 3.11 and 3.12
 (`.github/workflows/ci.yml`).
 
 ## Public/private workflow
