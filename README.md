@@ -42,8 +42,13 @@ required cloud services.
 - Agent Skills-compatible `SKILL.md` packs, profile-selected tools, dual assistant/character-card
   profiles, Roleplay & Scene workflow with an optional hidden scene-planning mod, one-click
   conversation log export, and a Manuscript Editor append-to-document flow.
-- Four local themes, bundled fonts, pixel companions, and zero external web requests.
+- Four local themes (**Thoth**, **High Speed**, **Rust**, and experimental **High Speed V2**),
+  bundled fonts, pixel companions, and zero external web requests.
 - Optional reference-library pipeline (no prebundled library data).
+
+![High Speed V2 theme](docs/screenshots/high-speed-v2-theme.png)
+
+*High Speed V2 — one of four bundled local themes, shown here with the new Logs panel in the top bar.*
 
 ## Repository layout
 
@@ -57,7 +62,7 @@ examples/vault/          starter vault sample
 tools/                   release audit and developer utilities
 ```
 
-More screenshots (including the character-card editor) are in [`docs/screenshots/`](docs/screenshots/).
+More screenshots (including the character-card editor and main Thoth theme) are in [`docs/screenshots/`](docs/screenshots/).
 See [`docs/DEV.md`](docs/DEV.md) for architecture, APIs, and development commands,
 [`docs/HELP.md`](docs/HELP.md) for the UI guide, and [`docs/SKILLS.md`](docs/SKILLS.md) for
 skills, tools, character cards, Roleplay & Scene, log export, and the Manuscript Editor workflow.
