@@ -12,6 +12,7 @@ Usage:
 import base64
 import json
 import os
+import platform
 import re
 import sys
 import threading
@@ -99,8 +100,42 @@ class ClientGone(Exception):
     pass
 
 
+_LOG_FILE = None
+_LOG_LOCK = threading.Lock()
+_MAX_LOG_BYTES = 1_000_000
+
+
+def configure_log_file(path):
+    global _LOG_FILE
+    try:
+        p = Path(path).expanduser()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        _LOG_FILE = p
+    except Exception:
+        _LOG_FILE = None
+
+
 def log(*args):
-    print(time.strftime("%F %T"), *args, flush=True)
+    line = " ".join([time.strftime("%F %T")] + [str(a) for a in args])
+    try:
+        print(line, flush=True)
+    except BrokenPipeError:
+        pass
+    path = _LOG_FILE
+    if path is not None:
+        try:
+            with _LOG_LOCK:
+                if path.is_file() and path.stat().st_size > _MAX_LOG_BYTES:
+                    backup = path.with_name(path.name + ".1")
+                    try:
+                        backup.unlink(missing_ok=True)
+                        path.replace(backup)
+                    except OSError:
+                        pass
+                with open(path, "a", encoding="utf-8", errors="replace") as f:
+                    f.write(line + "\n")
+        except Exception:
+            pass
 
 
 def estimate_tokens(text):
@@ -841,6 +876,132 @@ class ThothHandler(BaseHTTPRequestHandler):
         self._headers(200, ctype, len(data), extra)
         self.wfile.write(data)
 
+    def _redact_report(self, text):
+        if not text:
+            return ""
+        try:
+            home = str(Path.home())
+            for h in sorted({home, home.replace("\\", "/")}, key=len, reverse=True):
+                if h:
+                    text = text.replace(h, "~")
+        except Exception:
+            pass
+        try:
+            key = str((self.cfg.get("provider") or {}).get("api_key") or "")
+            if key:
+                text = text.replace(key, "[REDACTED]")
+        except Exception:
+            pass
+        # Replace absolute app/vault paths with stable placeholders.
+        replacements = []
+        for key, label in (("vault", "<vault>"), ("profiles_dir", "<profiles>"),
+                           ("skills_dir", "<skills>"), ("logs_dir", "<logs>"),
+                           ("models_dir", "<models>"), ("state_dir", "<state>"),
+                           ("tools_dir", "<tools>"), ("library_dir", "<library>")):
+            raw = self.cfg.get(key)
+            if raw:
+                try:
+                    p = str(Path(str(raw)).expanduser())
+                    replacements.append((p, label))
+                    replacements.append((p.replace("\\", "/"), label))
+                except Exception:
+                    pass
+        for raw, label in sorted(replacements, key=lambda x: len(x[0]), reverse=True):
+            if raw:
+                text = text.replace(raw, label)
+        return text
+
+    def _tail_file(self, path, lines=200, max_chars=20000):
+        try:
+            p = Path(path)
+            if not p.is_file():
+                return "(no log file yet)"
+            size = p.stat().st_size
+            with open(p, "rb") as f:
+                if size > 256 * 1024:
+                    f.seek(-256 * 1024, os.SEEK_END)
+                raw = f.read().decode("utf-8", errors="replace")
+            out = "\n".join(raw.splitlines()[-lines:])
+            if len(out) > max_chars:
+                out = out[-max_chars:]
+            return out.strip() or "(empty)"
+        except Exception as e:
+            return f"(could not read log: {e})"
+
+    def _log_report(self):
+        logs_dir = Path(self.cfg.get("logs_dir", ".")).expanduser()
+        try:
+            profs = self.profiles.list()
+            prof_summary = ", ".join(f"{p.get('id')} ({p.get('kind', 'assistant')})" for p in profs[:20])
+        except Exception as e:
+            prof_summary = f"(error: {e})"
+        try:
+            skills = self.skills.list() if self.skills else []
+            skill_summary = ", ".join(f"{s.get('id')}[{s.get('source')}]" for s in skills[:40])
+        except Exception as e:
+            skill_summary = f"(error: {e})"
+        try:
+            provider = provider_public(self.cfg)
+        except Exception:
+            provider = {}
+        try:
+            tools_info = tool_status(self.cfg)
+        except Exception as e:
+            tools_info = {"error": str(e)}
+        try:
+            status = self.manager.status()
+        except Exception as e:
+            status = {"error": str(e)}
+        try:
+            index = self.vault.index_status()
+        except Exception as e:
+            index = {"error": str(e)}
+        try:
+            library = self.library.status()
+        except Exception as e:
+            library = {"error": str(e)}
+        try:
+            git_ready = self.proposals.git_ready()
+        except Exception:
+            git_ready = False
+        lines = [
+            "Thoth Workbench diagnostics",
+            "===========================",
+            f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Version: {VERSION}",
+            f"Platform: {platform.platform()}",
+            f"Python: {sys.version.split()[0]}",
+            f"Backend: {self.cfg.get('backend', 'local')}",
+            f"Model: {status.get('model_label') or status.get('alias') or 'none'} (healthy={status.get('healthy')})",
+            "Provider: " + ("enabled" if provider.get("enabled") else "disabled") +
+            (f" · model={provider.get('model', '')} · endpoint={provider.get('base_url', '')} · "
+             f"{'local' if provider.get('local') else 'remote'} · warn_on_vault_send={provider.get('warn_on_vault_send')}"
+             if provider else ""),
+            f"Vault: {self.cfg.get('vault', '')}",
+            f"Profiles: {prof_summary or '(none)'}",
+            f"Skills: {skill_summary or '(none)'}",
+            f"Index: files={index.get('files', 0)} chunks={index.get('chunks', 0)} exists={index.get('exists')}",
+            f"Library: docs={library.get('docs', 0)} chunks={library.get('chunks', 0)} exists={library.get('exists')}",
+            f"Git: {'ready' if git_ready else 'not initialized'}",
+            "Tools: " + json.dumps(tools_info, ensure_ascii=False),
+            "",
+            "=== thoth.log (tail) ===",
+            self._tail_file(logs_dir / "thoth.log"),
+            "",
+            "=== llama-server.log (tail) ===",
+            self._tail_file(logs_dir / "llama-server.log"),
+            "",
+            "=== embed.log (tail) ===",
+            self._tail_file(logs_dir / "embed.log"),
+        ]
+        text = self._redact_report("\n".join(lines).strip() + "\n")
+        return {
+            "filename": f"thoth-logs-{time.strftime('%Y%m%d-%H%M%S')}.txt",
+            "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "version": VERSION,
+            "text": text,
+        }
+
     # ---- routing ----------------------------------------------------------
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -903,6 +1064,8 @@ class ThothHandler(BaseHTTPRequestHandler):
                 pid = urllib.parse.unquote(path[len("/api/profiles/"):])
                 prof = self.profiles.get(pid)
                 return self.send_json(200, self._profile_out(prof))
+            if path == "/api/logs":
+                return self.send_json(200, self._log_report())
             if path == "/api/search":
                 q = (qs.get("q") or [""])[0]
                 try:
@@ -1644,6 +1807,7 @@ class ThothHandler(BaseHTTPRequestHandler):
 
 def make_server(cfg=None, host=None, port=None):
     cfg = cfg or load_config()
+    configure_log_file(Path(cfg.get("logs_dir", "~/.thoth/logs")).expanduser() / "thoth.log")
     store = ProfileStore(cfg)
     manager = ModelManager(cfg)
     vault = VaultStore(cfg)
@@ -1663,6 +1827,8 @@ def make_server(cfg=None, host=None, port=None):
     })
     srv = ThreadingHTTPServer((host or cfg["host"], int(port if port is not None else cfg["port"])), handler)
     srv.daemon_threads = True
+    log(f"thothd {VERSION} server initialized on {host or cfg['host']}:{port if port is not None else cfg['port']} "
+        f"(backend={cfg.get('backend', 'local')})")
     return srv, cfg, store, manager, vault, proposals, books, embed, library, voice
 
 

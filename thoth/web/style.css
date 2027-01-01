@@ -1092,3 +1092,25 @@ button, input, select, textarea { font-family: var(--ui-font); }
   font-size: 0.78rem;
 }
 .append-pending .btn { min-height: 26px; padding: 2px 8px; }
+
+
+/* ---- Logs & diagnostics panel ---- */
+.logs-inner { max-width: 920px; }
+.logs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.logs-output {
+  margin: 0;
+  min-height: 240px;
+  max-height: 65vh;
+  overflow: auto;
+  white-space: pre;
+  tab-size: 2;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--code-bg);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  overflow-wrap: normal;
+}

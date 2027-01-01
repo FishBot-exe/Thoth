@@ -50,5 +50,13 @@ move, and delete proposals also verify the target revision before applying.
 | Ollama not listed in setup | Start Ollama and `ollama pull <model>`, then run `thoth discover` or `thoth setup` again. |
 | Skills missing | Check `00-system/skills/` in the vault; import a `SKILL.md` folder/zip/Git URL from Profiles. |
 
+## Logs & diagnostics
+
+Click **Logs** in the top bar to open the **Logs & Diagnostics** panel. It shows app/model log tails
+and diagnostics (version, platform, backend/provider summary without keys, tools availability,
+profiles/skills, index/library/git status) plus client environment details. API keys and
+home/app paths are redacted. Use **Copy logs** or **Download .txt** and attach the text to a test
+report or issue; **Refresh** reloads the latest data.
+
 See `docs/SKILLS.md`, `docs/MODELS.md`, `docs/PROVIDERS.md`, `docs/GAME-SCRIPT-LAB.md`, and
 `docs/RELEASE.md`.

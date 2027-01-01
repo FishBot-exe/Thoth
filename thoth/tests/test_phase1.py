@@ -271,6 +271,14 @@ class ProviderApiTests(unittest.TestCase):
         self.assertEqual(auth, "Bearer secret-key")
         self.assertEqual(body["model"], "provider-model")
         self.assertNotIn("chat_template_kwargs", body)
+        # Logs/diagnostics endpoint must redact the provider key.
+        with urllib.request.urlopen(self.base + "/api/logs", timeout=10) as r:
+            logs = json.loads(r.read())
+        self.assertTrue(logs["filename"].startswith("thoth-logs-"))
+        self.assertTrue(logs["filename"].endswith(".txt"))
+        self.assertIn("Thoth Workbench diagnostics", logs["text"])
+        self.assertIn("provider-model", logs["text"])
+        self.assertNotIn("secret-key", logs["text"])
 
 
 if __name__ == "__main__":

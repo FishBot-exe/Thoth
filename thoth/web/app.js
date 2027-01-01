@@ -118,6 +118,8 @@
     sourceSeq: 0,
     librarySeq: 0,
     buildSeq: 0,
+    logsText: "",
+    logsFilename: "thoth-logs.txt",
   };
   const companion = {
     flashState: null,
@@ -233,6 +235,14 @@
     companionToggle: $("companion-toggle"),
     companionCandidates: $("companion-candidates"),
     companion: $("companion"),
+    logsBtn: $("logs-btn"),
+    logsPanel: $("logs-panel"),
+    logsClose: $("logs-close"),
+    logsRefresh: $("logs-refresh"),
+    logsCopy: $("logs-copy"),
+    logsDownload: $("logs-download"),
+    logsStatus: $("logs-status"),
+    logsOutput: $("logs-output"),
     sourcePanel: $("source-panel"),
     sourceClose: $("source-close"),
     sourceTitle: $("source-title"),
@@ -2100,6 +2110,85 @@
     els.sourcePanel.classList.add("hidden");
   }
 
+  // ---- logs & diagnostics panel ------------------------------------------
+  function clientLogInfo() {
+    const prof = currentProfile();
+    const lines = [
+      "",
+      "=== Client environment ===",
+      `Browser: ${navigator.userAgent || "unknown"}`,
+      `Platform: ${navigator.platform || "unknown"}`,
+      `Viewport: ${window.innerWidth || 0}x${window.innerHeight || 0}`,
+      `Theme: ${state.theme}`,
+      `Active profile: ${prof ? (prof.id || prof.name) : "(none)"}`,
+      `Mode: ${state.mode}`,
+      `Local time: ${new Date().toISOString()}`,
+    ];
+    return lines.join("\n") + "\n";
+  }
+
+  async function loadLogs() {
+    els.logsStatus.textContent = "Loading…";
+    els.logsOutput.textContent = "Loading…";
+    try {
+      const res = await api("/api/logs");
+      state.logsText = String(res.text || "") + clientLogInfo();
+      state.logsFilename = res.filename || "thoth-logs.txt";
+      els.logsOutput.textContent = state.logsText;
+      els.logsStatus.textContent = "Updated " + (res.generated_at || new Date().toLocaleTimeString());
+    } catch (err) {
+      state.logsText = "";
+      els.logsOutput.textContent = "Could not load logs: " + ((err && err.message) || err);
+      els.logsStatus.textContent = "";
+    }
+  }
+
+  async function openLogsPanel() {
+    els.logsPanel.classList.remove("hidden");
+    await loadLogs();
+  }
+
+  function closeLogsPanel() {
+    els.logsPanel.classList.add("hidden");
+  }
+
+  async function copyLogs() {
+    if (!state.logsText) {
+      els.logsStatus.textContent = "No logs loaded.";
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(state.logsText);
+        els.logsStatus.textContent = "Copied to clipboard";
+        return;
+      }
+    } catch (_) { /* fall through */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = state.logsText;
+      ta.setAttribute("readonly", "true");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      els.logsStatus.textContent = ok ? "Copied to clipboard" : "Copy blocked — select the text manually";
+    } catch (_) {
+      els.logsStatus.textContent = "Copy blocked — select the text manually";
+    }
+  }
+
+  function downloadLogs() {
+    if (!state.logsText) {
+      els.logsStatus.textContent = "No logs loaded.";
+      return;
+    }
+    downloadText(state.logsFilename, state.logsText, "text/plain;charset=utf-8");
+    els.logsStatus.textContent = "Downloaded " + state.logsFilename;
+  }
+
   function searchPanelError(msg) {
     if (!msg) {
       els.searchError.textContent = "";
@@ -3187,6 +3276,14 @@
     els.searchPanel.addEventListener("click", (e) => {
       if (e.target === els.searchPanel) closeSearchPanel();
     });
+    els.logsBtn.addEventListener("click", openLogsPanel);
+    els.logsClose.addEventListener("click", closeLogsPanel);
+    els.logsRefresh.addEventListener("click", loadLogs);
+    els.logsCopy.addEventListener("click", copyLogs);
+    els.logsDownload.addEventListener("click", downloadLogs);
+    els.logsPanel.addEventListener("click", (e) => {
+      if (e.target === els.logsPanel) closeLogsPanel();
+    });
     els.buildBtn.addEventListener("click", openBuildPanel);
     els.buildClose.addEventListener("click", closeBuildPanel);
     els.buildTemplate.addEventListener("change", () => selectBookTemplate(els.buildTemplate.value));
@@ -3210,6 +3307,7 @@
       if (!els.statusPopover.classList.contains("hidden")) setStatusPopover(false);
       else if (!els.themesPanel.classList.contains("hidden")) closeThemesPanel();
       else if (!els.sourcePanel.classList.contains("hidden")) closeSourceViewer();
+      else if (!els.logsPanel.classList.contains("hidden")) closeLogsPanel();
       else if (!els.buildPanel.classList.contains("hidden")) closeBuildPanel();
       else if (!els.searchPanel.classList.contains("hidden")) closeSearchPanel();
       else if (!els.panel.classList.contains("hidden")) closeProfilesPanel();

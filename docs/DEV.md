@@ -69,6 +69,7 @@ first-run setup wizard and includes `skills_dir` (default `<vault>/00-system/ski
 - `POST /api/proposals/<id>/accept|reject` (kinds: edit, new_file, append, move, delete)
 - `GET /api/voice/status`, `POST /api/voice/transcribe`, `POST /api/voice/speak`
 - `POST /api/provider/preferences` `{warn_on_vault_send}` — persist provider warning preference
+- `GET /api/logs` — redacted diagnostics + thoth.log/llama-server.log/embed.log tails for the Logs panel
 
 `/api/status` includes `backend`, `online`, `provider` (no key), and `tools` (PDF/voice
 availability + missing dependency messages) for UI gating/warnings.
