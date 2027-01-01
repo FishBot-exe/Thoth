@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import shutil
 from unittest import mock
 import tempfile
 import threading
@@ -105,6 +106,36 @@ class Phase1Tests(unittest.TestCase):
                     os.environ.pop("THOTH_CONFIG", None)
                 else:
                     os.environ["THOTH_CONFIG"] = old
+
+    def test_profiles_commands_backup_and_opt_in_update(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            vault = base / "vault"
+            pdir = vault / "00-system" / "profiles"
+            pdir.mkdir(parents=True)
+            cfg_path = base / "config.json"
+            cfg_path.write_text(json.dumps({"vault": str(vault), "profiles_dir": str(pdir)}))
+            (pdir / "thoth.md").write_text("---\nname: Edited Thoth\n---\nmy edits\n", encoding="utf-8")
+            (pdir / "custom.md").write_text("# Custom\n", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                rc = cli.main(["profiles", "backup", "--config", str(cfg_path), "--version", "test"])
+            self.assertEqual(rc, 0)
+            backups = list((vault / "00-system" / "profile-backups").glob("*"))
+            self.assertTrue(backups and (backups[0] / "thoth.md").is_file())
+            # sync without update only adds missing starter profiles; edited profile untouched.
+            with redirect_stdout(io.StringIO()):
+                rc = cli.main(["profiles", "sync", "--config", str(cfg_path)])
+            self.assertEqual(rc, 0)
+            self.assertIn("my edits", (pdir / "thoth.md").read_text())
+            self.assertTrue((pdir / "roleplay-scene.md").is_file())
+            # opt-in update overwrites starter profile after creating a backup; custom untouched.
+            before = len(list((vault / "00-system" / "profile-backups").glob("*")))
+            with redirect_stdout(io.StringIO()):
+                rc = cli.main(["profiles", "sync", "--config", str(cfg_path), "--update-defaults"])
+            self.assertEqual(rc, 0)
+            self.assertGreater(len(list((vault / "00-system" / "profile-backups").glob("*"))), before)
+            self.assertNotIn("my edits", (pdir / "thoth.md").read_text())
+            self.assertEqual((pdir / "custom.md").read_text(), "# Custom\n")
 
     def test_setup_cli_provider_writes_config(self):
         with tempfile.TemporaryDirectory() as td:

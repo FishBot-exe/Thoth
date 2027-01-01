@@ -12,10 +12,28 @@ Artifact: `Thoth-Workbench-Setup-v<VERSION>.exe`
 - Per-user install under `%LOCALAPPDATA%\Programs\Thoth Workbench`; no administrator rights.
 - Bundles `runtime\python\python.exe`; launchers automatically prefer the bundled runtime.
 - Start Menu entries: **Thoth Workbench** and **Thoth Workbench Setup**; Desktop shortcut for the app.
+- **Upgrades/reinstalls:** if an existing Thoth Workbench install is found in the per-user
+  uninstall registry, the installer asks before continuing, runs the old uninstaller in silent
+  mode to replace program files, and installs the new version. Your vault, config, models,
+  tools, and profiles are preserved.
+- **Components page:** by default the installer offers **Back up existing vault profiles**
+  (recommended, checked), which copies the configured vault's `00-system/profiles/` into
+  `<vault>/00-system/profile-backups/<timestamp>/`. An optional, unchecked-by-default section
+  **Update bundled starter profiles** replaces the bundled starter profile files in the vault
+  with the new version's copies; it always creates a profile backup first and never touches
+  custom profile files. Leave it unchecked to keep edited default profiles untouched.
 - The finish page offers to run the setup wizard. The wizard auto-detects local Ollama and can
   configure a local vault, backend/model, and optional PDF/voice tools.
 - Uninstall removes app files and shortcuts; it preserves your vault, `%APPDATA%\Thoth` config, and
   `%LOCALAPPDATA%\Thoth` data/models/tools.
+
+Profile management can also be run manually from the installed app (or any launcher):
+
+```powershell
+.\bin\thoth.cmd profiles backup
+.\bin\thoth.cmd profiles sync                         # add missing starter profiles only
+.\bin\thoth.cmd profiles sync --update-defaults       # update starters after automatic backup
+```
 
 Manual test:
 

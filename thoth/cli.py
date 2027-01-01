@@ -3,7 +3,9 @@
 import argparse
 import json
 import os
+import shutil
 import sys
+import time
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -568,6 +570,93 @@ def cmd_healthcheck(args):
     return 0 if failed == 0 else 1
 
 
+def _profiles_config_path(args):
+    if getattr(args, "config", None):
+        return Path(args.config).expanduser()
+    if os.environ.get("THOTH_CONFIG"):
+        return Path(os.environ["THOTH_CONFIG"]).expanduser()
+    return paths.default_config_path()
+
+
+def _backup_profiles(vault, profiles_dir, app_version=""):
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = vault / "00-system" / "profile-backups"
+    dest = base / stamp
+    n = 2
+    while dest.exists():
+        dest = base / f"{stamp}-{n}"
+        n += 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(profiles_dir, dest)
+    try:
+        (dest / "backup-info.txt").write_text(
+            f"Thoth Workbench profile backup\ncreated: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"app_version: {app_version or 'unknown'}\nsource: {profiles_dir}\n",
+            encoding="utf-8")
+    except OSError:
+        pass
+    return dest
+
+
+def cmd_profiles(args):
+    action = getattr(args, "profiles_cmd", None)
+    if not action:
+        log("Usage: thoth profiles backup | sync [--update-defaults] [--no-backup]")
+        return 2
+    cfg_path = _profiles_config_path(args)
+    if not cfg_path.is_file():
+        log(f"No Thoth config found at {cfg_path}; skipping profile {action}.")
+        return 0
+    try:
+        cfg = load_config(cfg_path)
+    except Exception as e:
+        log(f"Could not load config: {e}")
+        return 1
+    vault = Path(cfg["vault"]).expanduser()
+    profiles_dir = Path(cfg.get("profiles_dir") or (vault / "00-system" / "profiles")).expanduser()
+    if not profiles_dir.is_dir():
+        log(f"No profile folder found at {profiles_dir}; skipping profile {action}.")
+        return 0
+    version = getattr(args, "version", "") or ""
+    if action == "backup":
+        if not any(profiles_dir.glob("*.md")):
+            log("No profiles found to back up.")
+            return 0
+        dest = _backup_profiles(vault, profiles_dir, version)
+        log(f"Profile backup saved to: {dest}")
+        return 0
+    # sync
+    seed = APP_ROOT / "seed_profiles"
+    if not seed.is_dir():
+        log("Bundled seed_profiles folder not found.")
+        return 1
+    if getattr(args, "update_defaults", False) and any(profiles_dir.glob("*.md")) and not getattr(args, "no_backup", False):
+        dest = _backup_profiles(vault, profiles_dir, version)
+        log(f"Profile backup saved to: {dest}")
+    added, updated, kept = [], [], []
+    for src in sorted(seed.glob("*.md")):
+        dst = profiles_dir / src.name
+        if not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            added.append(src.name)
+        elif getattr(args, "update_defaults", False):
+            if dst.read_bytes() != src.read_bytes():
+                shutil.copy2(src, dst)
+                updated.append(src.name)
+            else:
+                kept.append(src.name)
+        else:
+            kept.append(src.name)
+    log("Profile sync complete: "
+        f"added={len(added)} updated={len(updated)} kept/untouched={len(kept)}")
+    if added:
+        log("  added: " + ", ".join(added))
+    if updated:
+        log("  updated: " + ", ".join(updated))
+    return 0
+
+
 def cmd_discover(args):
     ollama = discovery.detect_ollama(args.ollama_url)
     llama = discovery.detect_llama_server()
@@ -655,6 +744,21 @@ def main(argv=None):
     hp.add_argument("--config")
     hp.set_defaults(func=cmd_healthcheck)
 
+    pp = sub.add_parser("profiles", help="back up or sync bundled starter profiles")
+    psub = pp.add_subparsers(dest="profiles_cmd")
+    pb = psub.add_parser("backup", help="back up vault profiles to 00-system/profile-backups/<timestamp>/")
+    pb.add_argument("--config")
+    pb.add_argument("--version", default="")
+    pb.set_defaults(func=cmd_profiles)
+    ps = psub.add_parser("sync", help="add missing starter profiles; optionally update existing starter profiles")
+    ps.add_argument("--config")
+    ps.add_argument("--update-defaults", action="store_true",
+                    help="overwrite existing bundled starter profiles (backup is created first)")
+    ps.add_argument("--no-backup", action="store_true")
+    ps.add_argument("--version", default="")
+    ps.set_defaults(func=cmd_profiles)
+    pp.set_defaults(func=cmd_profiles)
+
     dp = sub.add_parser("discover", help="auto-detect Ollama, llama-server, and local GGUF models")
     dp.add_argument("--ollama-url")
     dp.add_argument("--search-dir")
@@ -667,7 +771,7 @@ def main(argv=None):
     mp.set_defaults(func=cmd_models)
 
     raw = list(sys.argv[1:] if argv is None else argv)
-    commands = {"setup", "run", "healthcheck", "discover", "models"}
+    commands = {"setup", "run", "healthcheck", "discover", "models", "profiles"}
     if not raw or (raw[0] not in commands and raw[0] not in ("-h", "--help")):
         raw = ["run"] + raw
     args = ap.parse_args(raw)

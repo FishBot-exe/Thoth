@@ -97,6 +97,8 @@ thoth setup          # reconfigure models/backend/optional tools
 thoth run            # start the app
 thoth healthcheck    # check config, vault, backend, tools
 thoth discover       # auto-detect Ollama, llama-server, and nearby GGUF files
+thoth profiles backup  # back up vault profiles before updating starters
+thoth profiles sync    # add missing starter profiles (--update-defaults to refresh starters)
 thoth models -v      # show the model catalog
 ```
 

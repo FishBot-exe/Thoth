@@ -51,6 +51,7 @@ first-run setup wizard and includes `skills_dir` (default `<vault>/00-system/ski
 ## APIs (local only)
 
 - CLI `thoth discover [--json]` prints detected Ollama models, running llama-server, and GGUF files
+- CLI `thoth profiles backup|sync [--update-defaults]` backs up/syncs bundled starter profiles safely
 - `GET /api/health`, `GET /api/status`, `GET /api/models` (includes `model_slots`)
 - `GET/POST/PUT/DELETE /api/profiles[...]`; `GET /api/profiles/<id>/export?format=json|md`
 - `GET /api/skills`, `GET/PUT/DELETE /api/skills/<id>`, `POST /api/skills/import` (`{source}`)
