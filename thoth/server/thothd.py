@@ -62,7 +62,7 @@ except ImportError:
     from profiles import render_profile_text, ProfileStore, ProfileError
     from planning import PlanStore
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 MAX_BODY = 2 * 1024 * 1024
 MIME = {
     ".html": "text/html; charset=utf-8",

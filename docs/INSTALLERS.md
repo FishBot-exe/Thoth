@@ -49,7 +49,7 @@ Profile management can also be run manually from the installed app (or any launc
 
 Manual test:
 
-1. Copy/open `Thoth-Workbench-Setup-v0.3.0.exe` on Windows 11; run it and keep the default
+1. Copy/open `Thoth-Workbench-Setup-v0.3.1.exe` on Windows 11; run it and keep the default
    per-user install path.
 2. Leave **Run Thoth Workbench setup wizard now** checked on the finish page.
 3. In the setup wizard: choose **Use detected Ollama (...)** if Ollama is running, choose a local
@@ -65,7 +65,7 @@ Manual test:
 Artifact: `Thoth-Workbench-Linux-x86_64-v<VERSION>.tar.gz`
 
 ```bash
-tar -xzf Thoth-Workbench-Linux-x86_64-v0.3.0.tar.gz
+tar -xzf Thoth-Workbench-Linux-x86_64-v0.3.1.tar.gz
 ./thoth-workbench/install.sh
 ```
 
