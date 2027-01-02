@@ -126,4 +126,6 @@ Phase 0: public scaffold, sanitized core, templates/profiles, audit. Phase 1: po
 scripts, model catalog/hardware detection, providers, dependency installers. Phase 2: skills/tools
 registry and profile GUI, character cards, Roleplay & Scene, log export, manuscript editor.
 Phase 3 (current release candidate): local Ollama/BYO autodetect, docs/help, model eval status,
-CI + release archive tooling, OS smoke tests before publishing. Phase 4: separate Android track.
+CI + release archive tooling, OS smoke tests before publishing. Phase 4: separate Android track
+(see `PLAN.md` → Phase 4 for the native APK, embedded llama.cpp, adaptive-efficiency, and
+model-management plan).

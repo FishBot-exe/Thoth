@@ -532,9 +532,128 @@ the end of a working document, get proofreading help, and optionally append it u
   dev; release archive ready.
 
 ### Phase 4 — Android APK track (later, separate)
-- Separate native Android MVP exploration: Kotlin/WebView + llama.cpp JNI + SAF vault + SQLite +
-  profiles/skills/character cards; PDF/voice/embeddings as later native work. Reuses web UI and
-  skill/card formats.
+
+**Goal:** a user-installable **Thoth Pocket Desk** APK that runs chat and the core writing workflow
+locally without Termux, Debian proot, root, ADB, or a desktop companion. Reuse the existing web UI,
+Markdown vault/profiles, skill packs, character-card formats, and API concepts; keep the public
+build device-agnostic.
+
+**Reference development target:** the private edition runs on a Snapdragon 855 / 12 GB / Android 12
+phone with a locked bootloader. That device is a test target and benchmark reference, not a
+hardcoded public-build configuration.
+
+#### 4.1 Platform decision and non-goals
+
+- Stay a **native Android app on stock Android**. Do not pursue a custom Rust kernel, bare-metal
+  Linux, custom ROM, bootloader unlock, or root for the public build.
+- On the reference device the US Snapdragon bootloader is locked, so custom kernels cannot boot.
+  Even on unlockable SM8150 hardware, mainline Linux support is incomplete and Rust-for-Linux is
+  kernel/driver infrastructure inside Linux, not a drop-in replacement kernel. Those paths are
+  explicitly out of scope.
+- Build efficiency through native Android APIs, JNI inference, adaptive defaults, and resource
+  management — not through per-device code branches. No hardcoded CPU IDs, thread counts, context
+  sizes, GPU models, paths, or OEM package lists in the shared app logic.
+
+#### 4.2 Architecture
+
+- **App shell:** Kotlin Android app + WebView reusing `thoth/web` assets. Preserve the existing
+  local HTTP/SSE or equivalent JS bridge, with loopback-only binding, per-launch auth token, and
+  the same Origin/Content-Type/CSP protections as desktop. No external web requests/CDN.
+- **Inference:** embed `llama.cpp` through JNI in `arm64-v8a` native libraries (following the
+  upstream `examples/llama.android` Kotlin API pattern). CPU is the always-available baseline;
+  `x86_64` can be included in debug/emulator builds. Run streaming generation off the UI thread;
+  evaluate an isolated `:inference` service/process if memory or crash isolation requires it.
+- **Core backend:** port `pocketd` behavior to Kotlin (or a shared core selected during the MVP
+  spike) for profiles, vault search/FTS5, proposals/approvals, library search, and chat tooling.
+  Use SQLite + Android Storage Access Framework for the Markdown vault; keep existing file formats.
+  No Python/Termux/proot dependency in the APK.
+- **Native extras:** skills/character cards/roleplay/manuscript flows come first. Embeddings,
+  library indexing, voice (STT/TTS), and PDF building are later native-packaging work; keep clear
+  UI gating when unavailable.
+- **Model packaging:** keep multi-GB model weights out of the base APK. Ship a small APK with the
+  engine plus a model manager:
+  - curated model catalog with size/quantization/context/license/source URL/SHA-256;
+  - resumable background download with disk/free-RAM checks and hash verification;
+  - offline import of a user-supplied `.gguf` via SAF or PC/ADB transfer (required for the
+    airplane-mode private phone);
+  - optional offline model bundle/asset pack if distribution needs it;
+  - default/compact model slots, matching desktop Thoth concepts.
+- **Backend control:** allow embedded llama.cpp (default), an external local
+  `llama-server`/Ollama/LM Studio endpoint, and an OpenAI-compatible remote provider with the
+  explicit vault-leaves-device warning. Expose engine version, model management, advanced
+  settings, benchmark results, and redacted diagnostics logs.
+
+#### 4.3 Portability and adaptive efficiency
+
+The public APK must work across RAM tiers, CPU feature levels, Android versions, and GPU vendors.
+Use a **safe universal default + capability probe + optional measured tuning** model:
+
+- **Capability probe (cached per device + engine version):** CPU features exposed by
+  `llama.cpp`/NDK (`fp16`, `dotprod`, `i8mm`, SVE/SME2), core topology/capacity rather than CPU
+  indices, total/available RAM and low-RAM status, thermal status, and GPU/backend availability.
+- **CPU engine portability:** compile one `arm64-v8a` engine with runtime kernel dispatch
+  (`GGML_NATIVE=OFF` / multi-variant builds; no global `-march` that excludes older phones). Treat
+  KleidiAI/Q4_0 as a measured build/profile option, not a guarantee; Q4_K_M remains the quality
+  default. The Note 10+ benchmark (`~5.6–6.2 tok/s` decode, `~22–24 tok/s` prefill at 4 threads) is
+  a reference point for validating the tuner, not a fixed target.
+- **GPU backends are optional:** CPU is always the fallback. OpenCL (Adreno) and Vulkan libraries
+  load dynamically only when present and after a self-test; do not assume Adreno, Qualcomm, or
+  vendor OpenCL kernels. NPU/Hexagon paths are deferred unless a portable, maintainable backend
+  emerges.
+- **Capability-based defaults:** choose model tier from total *and* currently available RAM, not
+  a fixed phone model. Example guidance: compact 1–2B / 4K context on ~6 GB devices; 2–3B /
+  4–8K on ~8 GB; 4B / 8K default with 16K optional on 12 GB+ devices. Always keep headroom for
+  Android and refuse/warn before a load that would trigger low-memory killing.
+- **Memory and throughput hygiene:** mmap GGUF weights from app-private storage; avoid `mlock`;
+  one chat model resident at a time; q4/q8 KV cache; flash attention; prompt-prefix cache across
+  turns; small embed model on demand or resident only when needed; avoid redundant token buffers.
+- **Auto-tuning:** offer an optional, clearly labeled short benchmark (~20–30 seconds) per
+  model/device/engine version to choose threads/batch/quant/backend, cached and resettable. Never
+  run a heavy benchmark silently at first launch; expose Auto/Balanced/Fast/Quality presets and
+  let users override.
+- **Android lifecycle:** foreground service only while loading/generating/running downloads or
+  when the user opts into keeping a model loaded; stop idle work by default. Handle Android 13+
+  notification permission and current foreground-service type rules. Respect thermal status and
+  pause/throttle with a user-visible reason. Support Android 12 through current Android, OEM
+  battery savers, varying System WebView versions, scoped storage, and **16 KB page-size native
+  library alignment** for Android 15+.
+
+#### 4.4 Optional dedicated-device setup (debloating)
+
+Debloating is an optional helper, never an automatic core feature:
+
+- The normal APK must work on a stock phone and is not granted package-management privileges.
+  Keep ADB scripts and Shizuku/Device Owner support separate from core chat/model functionality.
+- If productized, ship a generic **Dedicated Device Setup** assistant: back up/restore lists,
+  dry-run, disable-before-uninstall, risk labels, never-touch core packages (SystemUI, WebView,
+  package installer, DocumentsUI, telephony, etc.), and data-driven lists per OEM/Android version
+  rather than a hardcoded Samsung list.
+- Optional advanced routes are ADB command generation, Shizuku (user setup; re-activation after
+  reboot), or Device Owner/kiosk provisioning for managed dedicated devices. Warn that debloating
+  gives modest inference gains compared with model/quant/thread/prompt-cache tuning.
+
+#### 4.5 Milestones
+
+1. **4.0 JNI spike:** build the upstream-style Android llama binding for `arm64-v8a`/API 28–31;
+   benchmark Qwen3.5 2B/4B Q4_K_M and Q4_0 (and optional OpenCL) on the reference phone; record
+   tok/s, load time, RAM, thermals; verify 16 KB page alignment and an emulator/debug build.
+2. **4.1 Native MVP:** Kotlin + WebView shell, local API bridge, profiles/vault/SQLite, JNI chat
+   streaming, foreground-service lifecycle, model import/delete, redacted logs. Verify chat,
+   profile switching, vault search, and approval-only edits offline.
+3. **4.2 Adaptive backend:** capability probe, capability-based defaults, optional benchmark
+   tuner, model catalog/downloader with checksums, model slots, external local/remote endpoints,
+   optional GPU backends with automatic CPU fallback.
+4. **4.3 Native feature parity:** skills, character cards, Roleplay & Scene, manuscript flow,
+   library/embeddings, then voice and PDF packaging as native work allows.
+5. **4.4 Public APK release:** signed `arm64-v8a` APK + model guidance/checksums, test matrix
+   covering Android 12/14/15/16, 6/8/12 GB RAM tiers, Snapdragon and Mali/non-Qualcomm devices,
+   16 KB page-size devices, no-GPU fallback, offline import/download, upgrade/uninstall, and
+   stock-phone (non-debloated) operation.
+
+**Done when:** the APK installs and runs chat offline without Termux/root/ADB; models can be
+downloaded, imported, switched, deleted, benchmarked, and configured; CPU fallback and adaptive
+defaults work on low- and high-RAM devices across vendors; no Note 10+-specific assumptions leak
+into the public build; core features pass the device matrix and public release audit.
 
 ---
 
@@ -555,7 +674,8 @@ the end of a working document, get proofreading help, and optionally append it u
 
 ## 12. Later / explicitly deferred
 
-- APK full/hybrid native release.
+- Full/hybrid native APK release beyond the Phase 4 track (Phase 4 defines the Android MVP and
+  adaptive model/backend plan).
 - Developer tool plugins / executable user tools.
 - Bundled reference-library packages or prebuilt indexes.
 - Optional re-integration of a platform-specific script lab after generic tooling matures.
