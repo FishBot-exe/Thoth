@@ -241,7 +241,7 @@ class BookBuilderTests(unittest.TestCase):
         self.assertEqual(res["template"], "rulebook")
         self.assertEqual(res["pages"], 3)
         self.assertEqual(res["output_url"], "/api/book/pdf?file=sample-v045.pdf")
-        out = self.vault / "02-projects" / "demo" / "print" / "sample-v045.pdf"
+        out = (self.vault / "02-projects" / "demo" / "print" / "sample-v045.pdf").resolve()
         self.assertTrue(out.is_file())
         recent = self.books.recent()
         self.assertEqual(recent["builds"][0]["filename"], "sample-v045.pdf")
