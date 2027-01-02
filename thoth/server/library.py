@@ -36,7 +36,7 @@ class LibraryStore:
     def __init__(self, cfg, embed=None):
         self.cfg = cfg
         self.embed = embed
-        self.dir = Path(cfg.get("library_dir", "~/library")).expanduser()
+        self.dir = Path(cfg.get("library_dir", "~/library")).expanduser().resolve()
         self.index_path = self.dir / "index.db"
         self.manifest_path = self.dir / "manifest.json"
         self._lock = threading.RLock()

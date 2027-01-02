@@ -2,6 +2,7 @@
 import difflib
 import hashlib
 import json
+import re
 import secrets
 import shutil
 import subprocess
@@ -38,14 +39,34 @@ def _sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _preferred_newline(text):
+    m = re.search(r"\r\n|\n|\r", text or "")
+    return m.group(0) if m else "\n"
+
+
+def _normalize_newlines(text):
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _match_text(current, text):
+    """Normalize both sides to LF for tool-provided text matching/diffs."""
+    return _normalize_newlines(current), _normalize_newlines(text)
+
+
+def _with_newline(text, newline):
+    return _normalize_newlines(text).replace("\n", newline)
+
+
 def _append_full(current, text):
+    newline = _preferred_newline(current)
+    current_norm = _normalize_newlines(current)
     sep = ""
-    if current:
-        if not current.endswith("\n"):
+    if current_norm:
+        if not current_norm.endswith("\n"):
             sep += "\n"
-        if not current.endswith("\n\n"):
+        if not current_norm.endswith("\n\n"):
             sep += "\n"
-    return current + sep + text
+    return _with_newline(current_norm + sep + _normalize_newlines(text), newline)
 
 
 class ProposalStore:
@@ -118,7 +139,11 @@ class ProposalStore:
                 raise ProposalError(f"file does not exist: {rel} (use propose_new_file)")
             original_bytes = target.read_bytes()
             current = original_bytes.decode("utf-8", errors="replace")
-            count = current.count(old_text)
+            current_norm, old_norm = _match_text(current, old_text)
+            new_norm = _normalize_newlines(new_text)
+            if old_norm == new_norm:
+                raise ProposalError("new_text is identical to old_text")
+            count = current_norm.count(old_norm)
             if count == 0:
                 raise ProposalError(
                     "old_text was not found exactly; read the file and copy the exact text "
@@ -128,10 +153,10 @@ class ProposalStore:
                 raise ProposalError(
                     f"old_text occurs {count} times; include more surrounding text so it matches exactly once"
                 )
-            new_full = current.replace(old_text, new_text, 1)
-            proposal = {**base, "old_text": old_text, "new_text": new_text,
+            new_full_norm = current_norm.replace(old_norm, new_norm, 1)
+            proposal = {**base, "old_text": old_norm, "new_text": new_norm,
                         "base_sha256": _sha256_bytes(original_bytes),
-                        "diff": _diff(current, new_full, rel)}
+                        "diff": _diff(current_norm, new_full_norm, rel)}
         elif kind == "new_file":
             if not isinstance(content, str) or not content.strip():
                 raise ProposalError("content is required")
@@ -286,16 +311,18 @@ class ProposalStore:
                 raise ProposalError("file changed since edit proposal; re-run the edit")
             original_bytes = target.read_bytes()
             original = original_bytes.decode("utf-8", errors="replace")
-            old_text = proposal["old_text"]
-            count = original.count(old_text)
+            newline = _preferred_newline(original)
+            original_norm, old_text = _match_text(original, proposal["old_text"])
+            new_text = _normalize_newlines(proposal["new_text"])
+            count = original_norm.count(old_text)
             if count == 0:
                 raise ProposalError("file changed since proposal; old_text no longer matches exactly")
             if count > 1:
                 raise ProposalError("file changed since proposal; old_text now matches more than once")
-            new_full = original.replace(old_text, proposal["new_text"], 1)
+            new_full = _with_newline(original_norm.replace(old_text, new_text, 1), newline)
             (self.snapshots / f"{proposal_id}-{target.name}").write_bytes(original_bytes)
             tmp = target.with_name(target.name + ".thoth.tmp")
-            tmp.write_text(new_full, encoding="utf-8")
+            tmp.write_bytes(new_full.encode("utf-8"))
             tmp.replace(target)
             try:
                 commit = self._commit(rel, f"Thoth: edit {rel}")
@@ -307,7 +334,7 @@ class ProposalStore:
                 raise ProposalError(f"file already exists: {rel}")
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(target.name + ".thoth.tmp")
-            tmp.write_text(proposal["content"], encoding="utf-8")
+            tmp.write_bytes(proposal["content"].encode("utf-8"))
             tmp.replace(target)
             try:
                 commit = self._commit(rel, f"Thoth: add {rel}")
@@ -327,7 +354,7 @@ class ProposalStore:
             new_full = _append_full(current, proposal["text"])
             (self.snapshots / f"{proposal_id}-{target.name}").write_bytes(original_bytes)
             tmp = target.with_name(target.name + ".thoth.tmp")
-            tmp.write_text(new_full, encoding="utf-8")
+            tmp.write_bytes(new_full.encode("utf-8"))
             tmp.replace(target)
             try:
                 commit = self._commit(rel, f"Thoth: append {rel}")

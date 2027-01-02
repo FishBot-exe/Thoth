@@ -96,9 +96,9 @@ class BookBuilder:
 
     def _out_rel(self):
         try:
-            return str(self.out_dir.resolve().relative_to(self.vault.root))
+            return self.out_dir.resolve().relative_to(self.vault.root).as_posix()
         except Exception:
-            return str(self.out_dir)
+            return self.out_dir.as_posix()
 
     def _command(self, source_rel, template=DEFAULT_TEMPLATE, slug=None):
         build_script = self.assets_dir / "build.py"

@@ -711,12 +711,12 @@ def build(vault_root, assets_dir, out_dir, source, slug=None, template="rulebook
 
     rel_out = str(target)
     try:
-        rel_out = str(target.relative_to(vault_root))
+        rel_out = target.relative_to(vault_root).as_posix()
     except ValueError:
         pass
     return {
         "ok": True,
-        "source": str(src.relative_to(vault_root)),
+        "source": src.relative_to(vault_root).as_posix(),
         "filename": target.name,
         "output_path": str(target),
         "rel_output": rel_out,

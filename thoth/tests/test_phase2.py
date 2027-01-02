@@ -931,6 +931,24 @@ class Phase2ApiTests(unittest.TestCase):
             "profile_id": "scribe-probe", "mode": "chat", "messages": []})
         self.assertEqual(st, 400)
 
+    def test_crlf_files_preserve_line_endings_on_edit_and_append(self):
+        self.make_profile(name="Ops Probe")
+        self.doc.write_bytes(b"# Draft\r\n\r\nFirst line.\r\nSecond line.\r\n")
+        prop = self.proposals.create(
+            "edit", "draft.md", old_text="First line.\nSecond line.",
+            new_text="First line changed.\nSecond line.", reason="crlf edit")
+        st, acc = self.json_req("POST", f"/api/proposals/{prop['id']}/accept", {})
+        self.assertEqual(st, 200, acc)
+        raw = self.doc.read_bytes()
+        self.assertIn(b"First line changed.\r\nSecond line.\r\n", raw)
+        self.assertNotIn(b"\r\r\n", raw)
+        prop2 = self.proposals.create("append", "draft.md", text="Tail one.\nTail two.", reason="crlf append")
+        st, acc = self.json_req("POST", f"/api/proposals/{prop2['id']}/accept", {})
+        self.assertEqual(st, 200, acc)
+        raw = self.doc.read_bytes()
+        self.assertIn(b"Second line.\r\n\r\nTail one.\r\nTail two.", raw)
+        self.assertNotIn(b"\r\r\n", raw)
+
     def test_propose_move_delete_and_append_accept_reject(self):
         self.make_profile(name="Ops Probe")
         # create append proposal directly through proposals store/API surface

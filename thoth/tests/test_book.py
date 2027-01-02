@@ -32,14 +32,16 @@ vault = Path(a.vault).resolve()
 src = Path(a.input)
 if not src.is_absolute():
     src = vault / src
+src = src.resolve()
 if not src.is_file():
     print(json.dumps({"ok": False, "error": "missing input"})); sys.exit(1)
-out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+out = Path(a.out).resolve(); out.mkdir(parents=True, exist_ok=True)
 target = out / (src.stem + ".pdf")
+target = target.resolve()
 target.write_bytes(b"%PDF-1.4\n% fake test pdf\n")
 print(json.dumps({
-    "ok": True, "source": str(src.relative_to(vault)), "filename": target.name,
-    "output_path": str(target), "rel_output": str(target.relative_to(vault)),
+    "ok": True, "source": src.relative_to(vault).as_posix(), "filename": target.name,
+    "output_path": str(target), "rel_output": target.relative_to(vault).as_posix(),
     "slug": src.stem, "template": a.template, "pages": 3,
     "size_bytes": target.stat().st_size,
     "elapsed_s": 0.1, "built_at": "2026-01-01 00:00:00",
